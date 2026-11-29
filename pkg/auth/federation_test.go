@@ -772,7 +772,7 @@ func TestParallelProcessesNeverReadAPartialEntry(t *testing.T) {
 				setKeyring = func(string, string, string) error { return keyring.ErrSetDataTooBig }
 			}
 			cache, _ := federationCacheFromEnv("wifr_test")
-			path, err := cache.filePath()
+			path, err := cache.store().path()
 			if err != nil {
 				t.Fatal(err)
 			}

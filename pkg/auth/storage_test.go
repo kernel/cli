@@ -79,7 +79,11 @@ func TestLoadTokensPrefersNewerCopy(t *testing.T) {
 			t.Fatal(err)
 		}
 		data, _ = json.Marshal(fileTokens)
-		if err := saveTokensToFile(data); err != nil {
+		path, err := loginStore.path()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writeFileAtomically(path, data); err != nil {
 			t.Fatal(err)
 		}
 	}

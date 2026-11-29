@@ -14,7 +14,6 @@ import (
 
 	"github.com/kernel/cli/pkg/util"
 	"github.com/kernel/kernel-go-sdk/lib/credentials"
-	"github.com/zalando/go-keyring"
 )
 
 // EnvFederationTokenCache turns the on-disk cache of workload identity access
@@ -138,37 +137,31 @@ func digest(parts ...string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (c *federationCache) filePath() (string, error) {
-	dir := c.dir
-	if dir == "" {
-		var err error
-		if dir, err = getConfigDir(); err != nil {
-			return "", err
+// store is where the entry is kept.
+func (c *federationCache) store() secretStore {
+	return secretStore{account: c.name, fileOnly: c.dir != "", path: func() (string, error) {
+		dir := c.dir
+		if dir == "" {
+			var err error
+			if dir, err = getConfigDir(); err != nil {
+				return "", err
+			}
 		}
-	}
-	return filepath.Join(dir, c.name+".json"), nil
+		return filepath.Join(dir, c.name+".json"), nil
+	}}
 }
 
 // copies returns the entry from each store that holds one.
 func (c *federationCache) copies() (fromKeyring, fromFile *federationCacheEntry) {
 	parse := func(data []byte) *federationCacheEntry {
 		var entry federationCacheEntry
-		if json.Unmarshal(data, &entry) != nil {
+		if data == nil || json.Unmarshal(data, &entry) != nil {
 			return nil
 		}
 		return &entry
 	}
-	if c.dir == "" {
-		if data, err := keyring.Get(KeyringService, c.name); err == nil {
-			fromKeyring = parse([]byte(data))
-		}
-	}
-	if path, err := c.filePath(); err == nil {
-		if data, err := os.ReadFile(path); err == nil {
-			fromFile = parse(data)
-		}
-	}
-	return fromKeyring, fromFile
+	keychainData, fileData, _ := c.store().read()
+	return parse(keychainData), parse(fileData)
 }
 
 // load returns the cached token when this workload may still use it.
@@ -199,50 +192,7 @@ func (c *federationCache) save(token *credentials.Token) error {
 	if err != nil {
 		return err
 	}
-	path, pathErr := c.filePath()
-	if c.dir == "" {
-		if err := setKeyring(KeyringService, c.name, string(data)); err == nil {
-			if pathErr == nil {
-				_ = os.Remove(path)
-			}
-			return nil
-		}
-	}
-	if pathErr != nil {
-		return pathErr
-	}
-	if err := writeFileAtomically(path, data); err != nil {
-		return err
-	}
-	if c.dir == "" {
-		_ = keyring.Delete(KeyringService, c.name)
-	}
-	return nil
-}
-
-// writeFileAtomically replaces path with data, readable by the owner only. A
-// process reading path sees the old content or the new, never part of either.
-func writeFileAtomically(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-	// CreateTemp creates the file with mode 0600.
-	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp")
-	if err != nil {
-		return err
-	}
-	_, err = tmp.Write(data)
-	if closeErr := tmp.Close(); err == nil {
-		err = closeErr
-	}
-	if err == nil {
-		err = os.Rename(tmp.Name(), path)
-	}
-	if err != nil {
-		_ = os.Remove(tmp.Name())
-	}
-	return err
+	return c.store().save(data)
 }
 
 // forget removes the cached token if it is still accessToken, which the API
@@ -251,11 +201,9 @@ func writeFileAtomically(path string, data []byte) error {
 func (c *federationCache) forget(accessToken string) {
 	fromKeyring, fromFile := c.copies()
 	if fromKeyring != nil && fromKeyring.AccessToken == accessToken {
-		_ = keyring.Delete(KeyringService, c.name)
+		_ = c.store().deleteFromKeychain()
 	}
 	if fromFile != nil && fromFile.AccessToken == accessToken {
-		if path, err := c.filePath(); err == nil {
-			_ = os.Remove(path)
-		}
+		_ = c.store().deleteFile()
 	}
 }
