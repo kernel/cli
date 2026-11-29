@@ -74,8 +74,9 @@ func parseJWT(tokenString string) (*JWTClaims, error) {
 }
 
 func runAuth(cmd *cobra.Command, args []string) error {
-	// The sources are reported in the order commands try them.
-	if apiKey := os.Getenv("KERNEL_API_KEY"); apiKey != "" {
+	switch auth.ActiveCredential() {
+	case auth.CredentialAPIKey:
+		apiKey := os.Getenv("KERNEL_API_KEY")
 		pterm.Info.Println("Authentication method: API Key")
 		pterm.Info.Printf("API URL: %s\n", util.GetBaseURL())
 		if len(apiKey) >= 12 {
@@ -84,10 +85,8 @@ func runAuth(cmd *cobra.Command, args []string) error {
 			pterm.Info.Printf("API Key: %s\n", strings.Repeat("*", len(apiKey)))
 		}
 		return nil
-	}
-
-	if federation := auth.DescribeFederation(); federation != nil {
-		printFederationStatus(federation)
+	case auth.CredentialFederation:
+		printFederationStatus(auth.DescribeFederation())
 		return nil
 	}
 

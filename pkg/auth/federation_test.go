@@ -1041,3 +1041,24 @@ func TestTokensAreNeverPrinted(t *testing.T) {
 		}
 	}
 }
+
+func TestActiveCredentialOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		apiKey, rule string
+		want         Credential
+	}{
+		{"API key alone", "sk_test", "", CredentialAPIKey},
+		{"API key beats a federation rule", "sk_test", "wifr_test", CredentialAPIKey},
+		{"federation rule beats a saved login", "", "wifr_test", CredentialFederation},
+		{"neither leaves the saved login", "", "", CredentialSavedLogin},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("KERNEL_API_KEY", tc.apiKey)
+			t.Setenv(credentials.EnvFederationRuleID, tc.rule)
+			if got := ActiveCredential(); got != tc.want {
+				t.Fatalf("ActiveCredential() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

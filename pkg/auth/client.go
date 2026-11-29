@@ -12,21 +12,44 @@ import (
 	"github.com/pterm/pterm"
 )
 
+// Credential is a way commands authenticate to the Kernel API.
+type Credential int
+
+const (
+	// CredentialAPIKey is the key in KERNEL_API_KEY.
+	CredentialAPIKey Credential = iota
+	// CredentialFederation is workload identity federation through the rule
+	// in KERNEL_FEDERATION_RULE_ID.
+	CredentialFederation
+	// CredentialSavedLogin is the login saved by "kernel login", if any.
+	CredentialSavedLogin
+)
+
+// ActiveCredential reports which credential commands authenticate with. An
+// API key comes first, then workload identity federation, then a saved login.
+// The first one configured is used even when it then fails: a later one is
+// never tried in its place.
+func ActiveCredential() Credential {
+	switch {
+	case os.Getenv("KERNEL_API_KEY") != "":
+		return CredentialAPIKey
+	case os.Getenv(credentials.EnvFederationRuleID) != "":
+		return CredentialFederation
+	default:
+		return CredentialSavedLogin
+	}
+}
+
 // GetAuthenticatedClient returns a Kernel client with appropriate authentication
 func GetAuthenticatedClient(opts ...option.RequestOption) (*kernel.Client, error) {
-	// Try to use API key first if available
-	apiKey := os.Getenv("KERNEL_API_KEY")
-	if apiKey != "" {
+	switch ActiveCredential() {
+	case CredentialAPIKey:
 		pterm.Debug.Println("Using API key authentication")
 
-		authOpts := append(opts, option.WithHeader("Authorization", "Bearer "+apiKey))
+		authOpts := append(opts, option.WithHeader("Authorization", "Bearer "+os.Getenv("KERNEL_API_KEY")))
 		client := kernel.NewClient(authOpts...)
 		return &client, nil
-	}
-
-	// Workload identity federation comes next. Once it is configured, a
-	// failure to authenticate with it is final: the saved login is not tried.
-	if os.Getenv(credentials.EnvFederationRuleID) != "" {
+	case CredentialFederation:
 		pterm.Debug.Println("Using workload identity federation")
 		federation, err := newFederation()
 		if err != nil {
@@ -43,7 +66,6 @@ func GetAuthenticatedClient(opts ...option.RequestOption) (*kernel.Client, error
 		return &client, nil
 	}
 
-	// Fallback to OAuth tokens if neither is available
 	tokens, err := LoadTokens()
 	if err == nil {
 		// Check if access token is expired and refresh if needed
