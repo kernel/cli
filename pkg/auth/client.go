@@ -7,23 +7,65 @@ import (
 	"os"
 
 	kernel "github.com/kernel/kernel-go-sdk"
+	"github.com/kernel/kernel-go-sdk/lib/credentials"
 	"github.com/kernel/kernel-go-sdk/option"
 	"github.com/pterm/pterm"
 )
 
+// Credential is a way commands authenticate to the Kernel API.
+type Credential int
+
+const (
+	// CredentialAPIKey is the key in KERNEL_API_KEY.
+	CredentialAPIKey Credential = iota
+	// CredentialFederation is workload identity federation through the rule
+	// in KERNEL_FEDERATION_RULE_ID.
+	CredentialFederation
+	// CredentialSavedLogin is the login saved by "kernel login", if any.
+	CredentialSavedLogin
+)
+
+// ActiveCredential reports which credential commands authenticate with. An
+// API key comes first, then workload identity federation, then a saved login.
+// The first one configured is used even when it then fails: a later one is
+// never tried in its place.
+func ActiveCredential() Credential {
+	switch {
+	case os.Getenv("KERNEL_API_KEY") != "":
+		return CredentialAPIKey
+	case os.Getenv(credentials.EnvFederationRuleID) != "":
+		return CredentialFederation
+	default:
+		return CredentialSavedLogin
+	}
+}
+
 // GetAuthenticatedClient returns a Kernel client with appropriate authentication
 func GetAuthenticatedClient(opts ...option.RequestOption) (*kernel.Client, error) {
-	// Try to use API key first if available
-	apiKey := os.Getenv("KERNEL_API_KEY")
-	if apiKey != "" {
+	switch ActiveCredential() {
+	case CredentialAPIKey:
 		pterm.Debug.Println("Using API key authentication")
 
-		authOpts := append(opts, option.WithHeader("Authorization", "Bearer "+apiKey))
+		authOpts := append(opts, option.WithHeader("Authorization", "Bearer "+os.Getenv("KERNEL_API_KEY")))
+		client := kernel.NewClient(authOpts...)
+		return &client, nil
+	case CredentialFederation:
+		pterm.Debug.Println("Using workload identity federation")
+		federation, err := newFederation()
+		if err != nil {
+			return nil, err
+		}
+		if _, err := federation.tokens.Token(context.Background()); err != nil {
+			return nil, err
+		}
+		authOpts := append(opts,
+			option.WithHeader("Authorization", federationPlaceholder),
+			option.WithMiddleware(federation.middleware),
+		)
 		client := kernel.NewClient(authOpts...)
 		return &client, nil
 	}
 
-	// Fallback to OAuth tokens if no API key is available
 	tokens, err := LoadTokens()
 	if err == nil {
 		// Check if access token is expired and refresh if needed
