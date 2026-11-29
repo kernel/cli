@@ -33,43 +33,40 @@ type federation struct {
 	apiURL   *url.URL
 	exchange credentials.AccessTokenProvider
 	// tokens holds the token for the life of this process and renews it
-	// before it expires.
+	// before it expires. It never runs two exchanges at once.
 	tokens *credentials.TokenCache
+	// cache is where the token is kept between processes, or nil with
+	// notCached saying why. It is worked out once, when the process starts.
+	cache     *federationCache
+	notCached string
+	// exchanged is the identity token the last exchange sent.
+	exchanged string
 
 	mu       sync.Mutex
 	rejected string
 }
-
-// exchangedAssertionKey is the context key of a *string that receives the
-// identity token an exchange sends.
-type exchangedAssertionKey struct{}
 
 func newFederation() (*federation, error) {
 	source, opts, err := credentials.FederationFromEnv()
 	if err != nil {
 		return nil, err
 	}
-	identityToken := func(ctx context.Context) (string, error) {
-		assertion, err := source(ctx)
-		if sent, _ := ctx.Value(exchangedAssertionKey{}).(*string); sent != nil {
-			*sent = strings.TrimSpace(assertion)
-		}
-		return assertion, err
-	}
 	apiBaseURL := util.GetBaseURL()
 	apiURL, err := url.Parse(apiBaseURL)
 	if err != nil {
 		return nil, errors.New("KERNEL_BASE_URL is not a valid URL")
 	}
-	f := &federation{
-		ruleID: opts.FederationRuleID,
-		apiURL: apiURL,
-		exchange: credentials.NewFederationProvider(credentials.FederationConfig{
-			IdentityTokenProvider: identityToken,
-			FederationRuleID:      opts.FederationRuleID,
-			APIBaseURL:            apiBaseURL,
-		}),
-	}
+	f := &federation{ruleID: opts.FederationRuleID, apiURL: apiURL}
+	f.cache, f.notCached = federationCacheFromEnv(f.ruleID)
+	f.exchange = credentials.NewFederationProvider(credentials.FederationConfig{
+		IdentityTokenProvider: func(ctx context.Context) (string, error) {
+			assertion, err := source(ctx)
+			f.exchanged = strings.TrimSpace(assertion)
+			return assertion, err
+		},
+		FederationRuleID: opts.FederationRuleID,
+		APIBaseURL:       apiBaseURL,
+	})
 	f.tokens = credentials.NewTokenCache(f.token)
 	return f, nil
 }
@@ -78,11 +75,10 @@ func newFederation() (*federation, error) {
 // token for a new one and caches it. force is set after the API rejected the
 // previous token, whose cache entry has been removed by then.
 func (f *federation) token(ctx context.Context, force bool) (*credentials.Token, error) {
-	cache, reason := federationCacheFromEnv(f.ruleID)
-	if cache == nil {
-		pterm.Debug.Printfln("Workload identity token is not cached: %s", reason)
+	if f.cache == nil {
+		pterm.Debug.Printfln("Workload identity token is not cached: %s", f.notCached)
 	} else if !force {
-		if entry := cache.load(); entry != nil {
+		if entry := f.cache.load(); entry != nil {
 			pterm.Debug.Printfln("Using the cached workload identity token (valid for %s)", time.Until(entry.ExpiresAt).Round(time.Second))
 			// The expiry is brought forward by the margin, so this process
 			// comes back for another token before the cached one has less
@@ -90,19 +86,18 @@ func (f *federation) token(ctx context.Context, force bool) (*credentials.Token,
 			return &credentials.Token{AccessToken: entry.AccessToken, ExpiresAt: entry.ExpiresAt.Add(-federationCacheMargin)}, nil
 		}
 	}
-	var assertion string
-	token, err := f.exchange(context.WithValue(ctx, exchangedAssertionKey{}, &assertion), force)
+	token, err := f.exchange(ctx, force)
 	if err != nil {
 		return nil, err
 	}
 	pterm.Debug.Printfln("Exchanged an identity token for a Kernel access token (valid for %s)", time.Until(token.ExpiresAt).Round(time.Second))
-	if cache != nil {
-		if cache.fromFile {
-			// The file may have changed since the cache was looked up. The
-			// token belongs to the identity that was exchanged for it.
-			cache.binding = federationBinding(assertion)
+	if f.cache != nil {
+		if f.cache.fromFile {
+			// The file may have changed since the process started. The token
+			// belongs to the identity that was exchanged for it.
+			f.cache.binding = federationBinding(f.exchanged)
 		}
-		if err := cache.save(token); err != nil {
+		if err := f.cache.save(token); err != nil {
 			pterm.Debug.Printfln("Could not cache the workload identity token: %v", err)
 		}
 	}
@@ -119,14 +114,14 @@ func (f *federation) reject(accessToken string) {
 	}
 	f.rejected = accessToken
 	f.tokens.Invalidate()
-	if cache, _ := federationCacheFromEnv(f.ruleID); cache != nil {
-		cache.forget(accessToken)
+	if f.cache != nil {
+		f.cache.forget(accessToken)
 	}
 }
 
 // middleware authenticates each API request with the current access token.
-// When the API answers 401 it drops that token, exchanges a new one and sends
-// the request once more, unless the request must not be sent twice.
+// When the API answers 401 it drops that token, so the next command exchanges
+// a new one. The request is not sent again.
 func (f *federation) middleware(req *http.Request, next option.MiddlewareNext) (*http.Response, error) {
 	// The token is for the API only.
 	if !sameOrigin(req.URL, f.apiURL) {
@@ -143,37 +138,10 @@ func (f *federation) middleware(req *http.Request, next option.MiddlewareNext) (
 	resp, err := next(req)
 	// A later middleware can send the request to a browser VM instead. A 401
 	// from there says nothing about this token.
-	if err != nil || resp.StatusCode != http.StatusUnauthorized || !sameOrigin(req.URL, f.apiURL) {
-		return resp, err
-	}
-
-	f.reject(token.AccessToken)
-	if !replayable(req) {
-		return resp, nil
-	}
-	if req.GetBody != nil {
-		body, err := req.GetBody()
-		if err != nil {
-			return resp, nil
-		}
-		req.Body = body
-	}
-	_ = resp.Body.Close()
-	token, err = f.tokens.Token(req.Context())
-	if err != nil {
-		return unauthenticated(req, err)
-	}
-	req.Header.Set("Authorization", "Bearer "+token.AccessToken)
-	resp, err = next(req)
-	// The request is sent again only this once, whatever comes back.
-	if err != nil {
-		return unauthenticated(req, err)
-	}
-	resp.Header.Set("X-Should-Retry", "false")
-	if resp.StatusCode == http.StatusUnauthorized && sameOrigin(req.URL, f.apiURL) {
+	if err == nil && resp.StatusCode == http.StatusUnauthorized && sameOrigin(req.URL, f.apiURL) {
 		f.reject(token.AccessToken)
 	}
-	return resp, nil
+	return resp, err
 }
 
 // unauthenticated fails a request with err. The response tells the client
@@ -185,21 +153,6 @@ func unauthenticated(req *http.Request, err error) (*http.Response, error) {
 		Body:    http.NoBody,
 		Request: req,
 	}, err
-}
-
-// replayable reports whether req may be sent a second time, by the rule
-// net/http applies before it replays a request on a new connection: the body
-// can be read again, and the method is safe or the request carries an
-// idempotency key. Vault writes take both away so that they are sent once.
-func replayable(req *http.Request) bool {
-	if req.Body != nil && req.Body != http.NoBody && req.GetBody == nil {
-		return false
-	}
-	switch req.Method {
-	case "", http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
-		return true
-	}
-	return req.Header.Get("Idempotency-Key") != "" || req.Header.Get("X-Idempotency-Key") != ""
 }
 
 func sameOrigin(a, b *url.URL) bool {

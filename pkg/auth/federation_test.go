@@ -680,7 +680,7 @@ func TestCacheTurnedOffIgnoresAnExistingEntry(t *testing.T) {
 	}
 }
 
-func TestRejectedCachedTokenIsDroppedAndTheRequestRetriedOnce(t *testing.T) {
+func TestRejectedCachedTokenIsDroppedAndTheRequestIsNotSentAgain(t *testing.T) {
 	s := federationFixture(t)
 	mustCallAPI(t, newProcess(t))
 
@@ -691,142 +691,30 @@ func TestRejectedCachedTokenIsDroppedAndTheRequestRetriedOnce(t *testing.T) {
 	})
 
 	client := newProcess(t)
-	var out map[string]any
-	if err := client.Post(context.Background(), "things", map[string]string{"name": "thing"}, &out); err != nil {
-		t.Fatalf("API request error = %v, want the retry to succeed", err)
-	}
-	want := []string{`Bearer access-token-1 {"name":"thing"}`, `Bearer access-token-2 {"name":"thing"}`}
-	if got := s.seenByAPI(); fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Fatalf("API saw %q, want %q", got, want)
-	}
-	if got := s.exchangeCount(); got != 2 {
-		t.Fatalf("token exchanges = %d, want 2", got)
-	}
-
-	// The replacement is what later requests and processes use.
-	mustCallAPI(t, client)
-	mustCallAPI(t, newProcess(t))
-	if got := s.exchangeCount(); got != 2 {
-		t.Fatalf("token exchanges = %d, want the replacement cached", got)
-	}
-	if got := s.seenByAPI(); got[len(got)-1] != "Bearer access-token-2" {
-		t.Fatalf("API saw %q last, want the replacement", got[len(got)-1])
-	}
-}
-
-func TestSecondRejectionFailsTheCommand(t *testing.T) {
-	s := federationFixture(t)
-	mustCallAPI(t, newProcess(t))
-	s.change(func() {
-		s.apiStatus = func(string) int { return http.StatusUnauthorized }
-		s.apiRequests = nil
-	})
-
-	err := callAPI(newProcess(t))
+	err := client.Post(context.Background(), "things", map[string]string{"name": "thing"}, nil)
 	if err == nil || !strings.Contains(err.Error(), "401") {
 		t.Fatalf("API request error = %v, want the 401", err)
 	}
-	want := []string{"Bearer access-token-1", "Bearer access-token-2"}
+	want := []string{`Bearer access-token-1 {"name":"thing"}`}
 	if got := s.seenByAPI(); fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Fatalf("API saw %q, want %q: one retry, with a new token", got, want)
+		t.Fatalf("API saw %q, want the request sent once: %q", got, want)
 	}
-	if got := s.exchangeCount(); got != 2 {
-		t.Fatalf("token exchanges = %d, want 2", got)
+	if got := s.exchangeCount(); got != 1 {
+		t.Fatalf("token exchanges = %d, want none for the rejected request", got)
 	}
 	cache, _ := federationCacheFromEnv("wifr_test")
-	if cache.load() != nil {
-		t.Fatal("the replacement the API rejected is still cached")
+	if entry := cache.load(); entry != nil {
+		t.Fatal("the rejected token is still cached")
 	}
-}
 
-// The request is sent a second time only once: the SDK's own retries, which
-// are on by default, must not send it a third time.
-func TestRetryAfterRejectionIsFinal(t *testing.T) {
-	s := federationFixture(t)
+	// The next command exchanges a new token, and later ones reuse it.
 	mustCallAPI(t, newProcess(t))
-	s.change(func() {
-		s.apiStatus = func(accessToken string) int {
-			if accessToken == "access-token-1" {
-				return http.StatusUnauthorized
-			}
-			return http.StatusServiceUnavailable
-		}
-		s.apiRequests = nil
-	})
-
-	client, err := GetAuthenticatedClient()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := callAPI(client); err == nil || !strings.Contains(err.Error(), "503") {
-		t.Fatalf("API request error = %v, want the 503", err)
-	}
-	want := []string{"Bearer access-token-1", "Bearer access-token-2"}
-	if got := s.seenByAPI(); fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Fatalf("API saw %q, want %q", got, want)
-	}
-}
-
-// Vault writes take away what would let a request be sent twice: the
-// replayable body, and for a request without a body the idempotency key. A
-// rejected token is dropped and the 401 returned.
-func TestRejectionOfARequestThatMustNotBeReplayedIsNotRetried(t *testing.T) {
-	noReplay := option.WithMiddleware(func(req *http.Request, next option.MiddlewareNext) (*http.Response, error) {
-		req.GetBody = nil
-		if req.Body == nil || req.Body == http.NoBody {
-			req.Header.Del("Idempotency-Key")
-			req.Header.Del("X-Idempotency-Key")
-		}
-		return next(req)
-	})
-	for _, tc := range []struct {
-		name string
-		send func(client *kernel.Client) error
-	}{
-		{"write with a body", func(client *kernel.Client) error {
-			return client.Post(context.Background(), "things", map[string]string{"name": "thing"}, nil, noReplay)
-		}},
-		{"write without a body", func(client *kernel.Client) error {
-			return client.Delete(context.Background(), "things/thing", nil, nil, noReplay)
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s := federationFixture(t)
-			mustCallAPI(t, newProcess(t))
-			s.change(func() {
-				s.apiStatus = rejectOnly("access-token-1")
-				s.apiRequests = nil
-			})
-
-			if err := tc.send(newProcess(t)); err == nil || !strings.Contains(err.Error(), "401") {
-				t.Fatalf("API request error = %v, want the 401", err)
-			}
-			if got := s.seenByAPI(); len(got) != 1 {
-				t.Fatalf("API saw %q, want the request sent once", got)
-			}
-			mustCallAPI(t, newProcess(t))
-			if got := s.seenByAPI(); got[len(got)-1] != "Bearer access-token-2" {
-				t.Fatalf("API saw %q last, want the next command to use a new token", got[len(got)-1])
-			}
-		})
-	}
-}
-
-// A write that keeps its idempotency key is sent again after a rejection,
-// with or without a body.
-func TestRejectedWriteWithoutABodyIsRetried(t *testing.T) {
-	s := federationFixture(t)
 	mustCallAPI(t, newProcess(t))
-	s.change(func() {
-		s.apiStatus = rejectOnly("access-token-1")
-		s.apiRequests = nil
-	})
-	if err := newProcess(t).Delete(context.Background(), "things/thing", nil, nil); err != nil {
-		t.Fatalf("API request error = %v, want the retry to succeed", err)
+	if got := s.exchangeCount(); got != 2 {
+		t.Fatalf("token exchanges = %d, want one replacement", got)
 	}
-	want := []string{"Bearer access-token-1", "Bearer access-token-2"}
-	if got := s.seenByAPI(); fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Fatalf("API saw %q, want %q", got, want)
+	if got := s.seenByAPI(); got[len(got)-1] != "Bearer access-token-2" {
+		t.Fatalf("API saw %q last, want the replacement", got[len(got)-1])
 	}
 }
 
@@ -863,8 +751,8 @@ func TestRejectedTokenIsDroppedWhenTheExchangeFails(t *testing.T) {
 	})
 
 	client := newProcess(t)
-	if err := callAPI(client); err == nil || !strings.Contains(err.Error(), "invalid_grant") {
-		t.Fatalf("API request error = %v, want the refused exchange", err)
+	if err := callAPI(client); err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("API request error = %v, want the 401", err)
 	}
 	cache, _ := federationCacheFromEnv("wifr_test")
 	if entry := cache.load(); entry != nil {
@@ -1020,6 +908,7 @@ func TestTokensAreNeverPrinted(t *testing.T) {
 	mustCallAPI(t, newProcess(t))
 	mustCallAPI(t, newProcess(t))
 	s.change(func() { s.apiStatus = rejectOnly("access-token-1") })
+	_ = callAPI(newProcess(t))
 	mustCallAPI(t, newProcess(t))
 	s.change(func() {
 		s.apiStatus = func(string) int { return http.StatusUnauthorized }
