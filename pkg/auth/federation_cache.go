@@ -139,7 +139,7 @@ func digest(parts ...string) string {
 
 // store is where the entry is kept.
 func (c *federationCache) store() secretStore {
-	return secretStore{account: c.name, fileOnly: c.dir != "", path: func() (string, error) {
+	return secretStore{account: c.name, fileOnly: c.dir != "", writeFile: writeFileAtomically, path: func() (string, error) {
 		dir := c.dir
 		if dir == "" {
 			var err error
@@ -193,6 +193,31 @@ func (c *federationCache) save(token *credentials.Token) error {
 		return err
 	}
 	return c.store().save(data)
+}
+
+// writeFileAtomically replaces path with data, readable by the owner only. A
+// process reading path sees the old content or the new, never part of either.
+func writeFileAtomically(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	// CreateTemp creates the file with mode 0600.
+	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	_, err = tmp.Write(data)
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp.Name())
+	}
+	return err
 }
 
 // forget removes the cached token if it is still accessToken, which the API

@@ -2,7 +2,6 @@ package auth
 
 import (
 	"os"
-	"path/filepath"
 
 	"github.com/zalando/go-keyring"
 )
@@ -21,6 +20,8 @@ type secretStore struct {
 	path func() (string, error)
 	// fileOnly keeps the document out of the keychain.
 	fileOnly bool
+	// writeFile writes the document to the file at path.
+	writeFile func(path string, data []byte) error
 }
 
 // read returns the document from each place that holds one. fileErr is why
@@ -54,7 +55,7 @@ func (s secretStore) save(data []byte) error {
 	if pathErr != nil {
 		return pathErr
 	}
-	if err := writeFileAtomically(path, data); err != nil {
+	if err := s.writeFile(path, data); err != nil {
 		return err
 	}
 	// The keychain may still hold an older copy. Callers prefer the newer one
@@ -76,29 +77,4 @@ func (s secretStore) deleteFile() error {
 		return err
 	}
 	return os.Remove(path)
-}
-
-// writeFileAtomically replaces path with data, readable by the owner only. A
-// process reading path sees the old content or the new, never part of either.
-func writeFileAtomically(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-	// CreateTemp creates the file with mode 0600.
-	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp")
-	if err != nil {
-		return err
-	}
-	_, err = tmp.Write(data)
-	if closeErr := tmp.Close(); err == nil {
-		err = closeErr
-	}
-	if err == nil {
-		err = os.Rename(tmp.Name(), path)
-	}
-	if err != nil {
-		_ = os.Remove(tmp.Name())
-	}
-	return err
 }

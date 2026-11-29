@@ -3,12 +3,15 @@ package auth
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -79,11 +82,7 @@ func TestLoadTokensPrefersNewerCopy(t *testing.T) {
 			t.Fatal(err)
 		}
 		data, _ = json.Marshal(fileTokens)
-		path, err := loginStore.path()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := writeFileAtomically(path, data); err != nil {
+		if err := writeCredentialsFile(credentialsFile(t), data); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -231,4 +230,143 @@ func TestCredentialsLockExcludesOtherProcesses(t *testing.T) {
 	if waited := time.Since(start); waited < 300*time.Millisecond {
 		t.Fatalf("took the lock after %s while another process held it", waited)
 	}
+}
+
+// saveToFile saves a login whose access token is accessToken while the
+// keychain refuses it.
+func saveToFile(t *testing.T, accessToken string) {
+	t.Helper()
+	setKeyring = func(string, string, string) error { return keyring.ErrSetDataTooBig }
+	if err := SaveTokens(&TokenStorage{AccessToken: accessToken}); err != nil {
+		t.Fatalf("SaveTokens(%s) error = %v", accessToken, err)
+	}
+}
+
+// requireLoginIn checks that the file at path holds the login whose access
+// token is accessToken.
+func requireLoginIn(t *testing.T, path, accessToken string) {
+	t.Helper()
+	var tokens TokenStorage
+	if data, err := os.ReadFile(path); err != nil || json.Unmarshal(data, &tokens) != nil || tokens.AccessToken != accessToken {
+		t.Fatalf("%s holds %q, %v, want the login %q", path, data, err, accessToken)
+	}
+}
+
+// TestCredentialsFileOnDisk covers what a user whose keychain refuses the
+// login has on disk: one owner-only file at the path older CLI versions used,
+// written in place.
+func TestCredentialsFileOnDisk(t *testing.T) {
+	storageFixture(t)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(home, ".config", "kernel")
+	path := filepath.Join(dir, "credentials")
+
+	saveToFile(t, "first")
+	// A second name for the file shows the next save only if that save writes
+	// into the same file. A symbolic link, a file mounted from elsewhere and
+	// access control set on the file all depend on that.
+	sameFile := filepath.Join(t.TempDir(), "same-file")
+	if err := os.Link(path, sameFile); err != nil {
+		t.Fatalf("the first save left no credentials file at %s: %v", path, err)
+	}
+	saveToFile(t, "second")
+	requireLoginIn(t, sameFile, "second")
+	loaded, err := LoadTokens()
+	if err != nil || loaded.AccessToken != "second" || loaded.Source != SourceFile {
+		t.Fatalf("LoadTokens() = %+v, %v, want the second save from the file", loaded, err)
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	if want := []string{"credentials", "credentials.lock"}; !slices.Equal(names, want) {
+		t.Fatalf("config directory holds %q, want %q", names, want)
+	}
+	if runtime.GOOS != "windows" {
+		for name, want := range map[string]os.FileMode{path: 0600, dir: 0700} {
+			if info, err := os.Stat(name); err != nil || info.Mode().Perm() != want {
+				t.Fatalf("%s mode = %v, %v, want %v", name, info.Mode().Perm(), err, want)
+			}
+		}
+	}
+}
+
+// TestSavedLoginKeepsItsKeychainEntry pins the keychain entry by value: a
+// login saved by an earlier CLI version is found only under these names.
+func TestSavedLoginKeepsItsKeychainEntry(t *testing.T) {
+	storageFixture(t)
+	if err := keyring.Set("kernel-cli", "oauth-tokens", `{"access_token":"from-an-earlier-version"}`); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadTokens()
+	if err != nil || loaded.AccessToken != "from-an-earlier-version" || loaded.Source != SourceKeychain {
+		t.Fatalf("LoadTokens() = %+v, %v, want the login an earlier version saved", loaded, err)
+	}
+	if err := SaveTokens(&TokenStorage{AccessToken: "new"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := keyring.Get("kernel-cli", "oauth-tokens")
+	if err != nil || !strings.Contains(data, `"access_token":"new"`) {
+		t.Fatalf("keychain entry = %q, %v, want the new login", data, err)
+	}
+}
+
+func TestLoadTokensWithoutALogin(t *testing.T) {
+	storageFixture(t)
+	if _, err := LoadTokens(); err == nil || err.Error() != "no stored credentials found" {
+		t.Fatalf("LoadTokens() error = %v, want no stored credentials found", err)
+	}
+}
+
+func TestDeleteTokens(t *testing.T) {
+	t.Run("removes both copies", func(t *testing.T) {
+		storageFixture(t)
+		if err := SaveTokens(&TokenStorage{AccessToken: "keychain"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(credentialsFile(t), []byte(`{"access_token":"file"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := DeleteTokens(); err != nil {
+			t.Fatalf("DeleteTokens() error = %v", err)
+		}
+		if _, err := LoadTokens(); err == nil {
+			t.Fatal("LoadTokens() found a login after DeleteTokens")
+		}
+	})
+	t.Run("nothing in the keychain is not an error", func(t *testing.T) {
+		storageFixture(t)
+		if err := os.WriteFile(credentialsFile(t), []byte(`{"access_token":"file"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := DeleteTokens(); err != nil {
+			t.Fatalf("DeleteTokens() error = %v", err)
+		}
+		if _, err := os.Stat(credentialsFile(t)); !os.IsNotExist(err) {
+			t.Fatalf("credentials file remains: err = %v", err)
+		}
+	})
+	t.Run("a keychain failure is returned", func(t *testing.T) {
+		storageFixture(t)
+		if err := os.WriteFile(credentialsFile(t), []byte(`{"access_token":"file"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		locked := errors.New("keychain is locked")
+		keyring.MockInitWithError(locked)
+		t.Cleanup(keyring.MockInit)
+		if err := DeleteTokens(); !errors.Is(err, locked) {
+			t.Fatalf("DeleteTokens() error = %v, want the keychain failure", err)
+		}
+		if _, err := os.Stat(credentialsFile(t)); !os.IsNotExist(err) {
+			t.Fatalf("credentials file remains: err = %v", err)
+		}
+	})
 }

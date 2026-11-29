@@ -43,13 +43,23 @@ func (t *TokenStorage) IsExpired() bool {
 }
 
 // loginStore is where the saved login lives.
-var loginStore = secretStore{account: KeyringUser, path: func() (string, error) {
+var loginStore = secretStore{account: KeyringUser, writeFile: writeCredentialsFile, path: func() (string, error) {
 	configDir, err := getConfigDir()
 	if err != nil {
 		return "", fmt.Errorf("failed to get config directory: %w", err)
 	}
 	return filepath.Join(configDir, "credentials"), nil
 }}
+
+// writeCredentialsFile writes the saved login to the file at path in place,
+// keeping what the file already has: a symbolic link or a mount it is reached
+// through, and access control set on it that a new file would not get.
+func writeCredentialsFile(path string, data []byte) error {
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		return fmt.Errorf("failed to write tokens to file: %w", err)
+	}
+	return nil
+}
 
 // Token storage sources, as reported in TokenStorage.Source.
 const (
@@ -113,10 +123,7 @@ func saveTokens(tokens *TokenStorage) error {
 		return fmt.Errorf("failed to marshal tokens: %w", err)
 	}
 
-	if err := loginStore.save(data); err != nil {
-		return fmt.Errorf("failed to write tokens to file: %w", err)
-	}
-	return nil
+	return loginStore.save(data)
 }
 
 // LoadTokens retrieves authentication tokens from the keychain or the

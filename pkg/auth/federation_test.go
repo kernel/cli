@@ -558,6 +558,28 @@ func TestCachedTokenIsNotSharedAcrossRulesServersOrWorkloads(t *testing.T) {
 	}
 }
 
+// A GitHub Actions job keeps its token in its temporary directory only. It
+// neither uses nor removes a keychain entry of the same name.
+func TestGitHubActionsJobLeavesTheKeychainAlone(t *testing.T) {
+	s := federationFixture(t)
+	cache, _ := federationCacheFromEnv("wifr_test")
+	inKeychain, err := json.Marshal(federationCacheEntry{AccessToken: "keychain-token", ExpiresAt: time.Now().Add(time.Hour), Binding: cache.binding})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := keyring.Set(KeyringService, cache.name, string(inKeychain)); err != nil {
+		t.Fatal(err)
+	}
+
+	mustCallAPI(t, newProcess(t))
+	if got := s.seenByAPI(); len(got) != 1 || got[0] != "Bearer access-token-1" {
+		t.Fatalf("API saw %q, want a token this job exchanged", got)
+	}
+	if data, err := keyring.Get(KeyringService, cache.name); err != nil || data != string(inKeychain) {
+		t.Fatalf("keychain entry = %q, %v, want it left as it was", data, err)
+	}
+}
+
 func TestTokenFromAFileSourceIsCachedLikeALogin(t *testing.T) {
 	s := federationFixture(t)
 	useTokenFile(t, "identity-token-from-file")
