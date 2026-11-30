@@ -1250,7 +1250,7 @@ func TestBrowsersCreate_WithPlatformOS(t *testing.T) {
 func TestBrowsersPlatformAndCostHelp(t *testing.T) {
 	require.NotNil(t, browsersCreateCmd.Flags().Lookup("platform-os"))
 	assert.Contains(t, browsersCreateCmd.Long, "--fingerprint-os")
-	assert.Contains(t, browsersCreateCmd.Long, "not available yet")
+	assert.Contains(t, browsersCreateCmd.Long, "platform_unavailable")
 	assert.Contains(t, browsersCreateCmd.Long, "us-east")
 	assert.Contains(t, browsersCreateCmd.Long, "unsupported_configuration")
 
