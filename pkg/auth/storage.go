@@ -42,8 +42,18 @@ func (t *TokenStorage) IsExpired() bool {
 	return time.Now().Add(5 * time.Minute).After(t.ExpiresAt)
 }
 
-// setKeyring is keyring.Set, replaceable in tests that need it to fail.
-var setKeyring = keyring.Set
+// loginStore is where the saved login lives.
+var loginStore = secretStore{account: KeyringUser, file: "credentials", writeFile: writeCredentialsFile}
+
+// writeCredentialsFile writes the saved login to the file at path in place,
+// keeping what the file already has: a symbolic link or a mount it is reached
+// through, and access control set on it that a new file would not get.
+func writeCredentialsFile(path string, data []byte) error {
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		return fmt.Errorf("failed to write tokens to file: %w", err)
+	}
+	return nil
+}
 
 // Token storage sources, as reported in TokenStorage.Source.
 const (
@@ -107,19 +117,7 @@ func saveTokens(tokens *TokenStorage) error {
 		return fmt.Errorf("failed to marshal tokens: %w", err)
 	}
 
-	if err := setKeyring(KeyringService, KeyringUser, string(data)); err == nil {
-		_ = deleteTokensFile()
-		return nil
-	}
-
-	// Fallback to file storage with restrictive permissions
-	if err := saveTokensToFile(data); err != nil {
-		return err
-	}
-	// The keychain may still hold older credentials. LoadTokens prefers the
-	// newer copy even if this delete fails.
-	_ = keyring.Delete(KeyringService, KeyringUser)
-	return nil
+	return loginStore.save(data)
 }
 
 // LoadTokens retrieves authentication tokens from the keychain or the
@@ -135,30 +133,44 @@ func LoadTokens() (*TokenStorage, error) {
 }
 
 func loadTokens() (*TokenStorage, error) {
-	fromKeyring, keyringErr := loadTokensFromKeyring()
+	var fromKeyring *TokenStorage
+	if data, ok := loginStore.readKeychain(); ok {
+		fromKeyring, _ = decodeTokens(data, SourceKeychain)
+	}
 	fromFile, fileErr := loadTokensFromFile()
 	switch {
-	case keyringErr == nil && fileErr == nil && preferFile(fromFile, fromKeyring):
+	case fromKeyring != nil && fileErr == nil && preferFile(fromFile, fromKeyring):
 		return fromFile, nil
-	case keyringErr == nil:
+	case fromKeyring != nil:
 		return fromKeyring, nil
-	case fileErr == nil:
-		return fromFile, nil
 	default:
-		return nil, fileErr
+		return fromFile, fileErr
 	}
 }
 
-func loadTokensFromKeyring() (*TokenStorage, error) {
-	data, err := keyring.Get(KeyringService, KeyringUser)
+// loadTokensFromFile loads the login from the credentials file.
+func loadTokensFromFile() (*TokenStorage, error) {
+	data, err := loginStore.readFile()
+	if os.IsNotExist(err) {
+		return nil, fmt.Errorf("no stored credentials found")
+	}
 	if err != nil {
+		return nil, fmt.Errorf("failed to read tokens from file: %w", err)
+	}
+	tokens, err := decodeTokens(data, SourceFile)
+	if err != nil {
+		return nil, fmt.Errorf("failed to unmarshal tokens from file: %w", err)
+	}
+	return tokens, nil
+}
+
+// decodeTokens decodes a stored login that LoadTokens found in source.
+func decodeTokens(data []byte, source string) (*TokenStorage, error) {
+	var tokens TokenStorage
+	if err := json.Unmarshal(data, &tokens); err != nil {
 		return nil, err
 	}
-	var tokens TokenStorage
-	if err := json.Unmarshal([]byte(data), &tokens); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal tokens from keychain: %w", err)
-	}
-	tokens.Source = SourceKeychain
+	tokens.Source = source
 	return &tokens, nil
 }
 
@@ -176,10 +188,10 @@ func preferFile(file, keychain *TokenStorage) bool {
 func DeleteTokens() error {
 	return withCredentialsLock(func() error {
 		// Try to delete from keychain
-		err := keyring.Delete(KeyringService, KeyringUser)
+		err := loginStore.deleteFromKeychain()
 
 		// Also try to delete file storage (ignore errors)
-		_ = deleteTokensFile()
+		_ = loginStore.deleteFile()
 
 		// Return keychain error if it exists and it's not "not found"
 		if err != nil && err != keyring.ErrNotFound {
@@ -203,58 +215,4 @@ func getConfigDir() (string, error) {
 	}
 
 	return configDir, nil
-}
-
-// saveTokensToFile saves tokens to a file with restrictive permissions as fallback
-func saveTokensToFile(data []byte) error {
-	configDir, err := getConfigDir()
-	if err != nil {
-		return fmt.Errorf("failed to get config directory: %w", err)
-	}
-
-	tokenFile := filepath.Join(configDir, "credentials")
-
-	// Write with restrictive permissions (only owner can read/write)
-	if err := os.WriteFile(tokenFile, data, 0600); err != nil {
-		return fmt.Errorf("failed to write tokens to file: %w", err)
-	}
-
-	return nil
-}
-
-// loadTokensFromFile loads tokens from file as fallback
-func loadTokensFromFile() (*TokenStorage, error) {
-	configDir, err := getConfigDir()
-	if err != nil {
-		return nil, fmt.Errorf("failed to get config directory: %w", err)
-	}
-
-	tokenFile := filepath.Join(configDir, "credentials")
-
-	data, err := os.ReadFile(tokenFile)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, fmt.Errorf("no stored credentials found")
-		}
-		return nil, fmt.Errorf("failed to read tokens from file: %w", err)
-	}
-
-	var tokens TokenStorage
-	if err := json.Unmarshal(data, &tokens); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal tokens from file: %w", err)
-	}
-	tokens.Source = SourceFile
-
-	return &tokens, nil
-}
-
-// deleteTokensFile removes the token file
-func deleteTokensFile() error {
-	configDir, err := getConfigDir()
-	if err != nil {
-		return err
-	}
-
-	tokenFile := filepath.Join(configDir, "credentials")
-	return os.Remove(tokenFile)
 }

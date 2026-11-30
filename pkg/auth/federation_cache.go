@@ -14,7 +14,6 @@ import (
 
 	"github.com/kernel/cli/pkg/util"
 	"github.com/kernel/kernel-go-sdk/lib/credentials"
-	"github.com/zalando/go-keyring"
 )
 
 // EnvFederationTokenCache turns the on-disk cache of workload identity access
@@ -138,15 +137,9 @@ func digest(parts ...string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (c *federationCache) filePath() (string, error) {
-	dir := c.dir
-	if dir == "" {
-		var err error
-		if dir, err = getConfigDir(); err != nil {
-			return "", err
-		}
-	}
-	return filepath.Join(dir, c.name+".json"), nil
+// store is where the entry is kept.
+func (c *federationCache) store() secretStore {
+	return secretStore{account: c.name, file: c.name + ".json", dir: c.dir, writeFile: writeFileAtomically}
 }
 
 // copies returns the entry from each store that holds one.
@@ -158,15 +151,12 @@ func (c *federationCache) copies() (fromKeyring, fromFile *federationCacheEntry)
 		}
 		return &entry
 	}
-	if c.dir == "" {
-		if data, err := keyring.Get(KeyringService, c.name); err == nil {
-			fromKeyring = parse([]byte(data))
-		}
+	store := c.store()
+	if data, ok := store.readKeychain(); ok {
+		fromKeyring = parse(data)
 	}
-	if path, err := c.filePath(); err == nil {
-		if data, err := os.ReadFile(path); err == nil {
-			fromFile = parse(data)
-		}
+	if data, err := store.readFile(); err == nil {
+		fromFile = parse(data)
 	}
 	return fromKeyring, fromFile
 }
@@ -199,25 +189,7 @@ func (c *federationCache) save(token *credentials.Token) error {
 	if err != nil {
 		return err
 	}
-	path, pathErr := c.filePath()
-	if c.dir == "" {
-		if err := setKeyring(KeyringService, c.name, string(data)); err == nil {
-			if pathErr == nil {
-				_ = os.Remove(path)
-			}
-			return nil
-		}
-	}
-	if pathErr != nil {
-		return pathErr
-	}
-	if err := writeFileAtomically(path, data); err != nil {
-		return err
-	}
-	if c.dir == "" {
-		_ = keyring.Delete(KeyringService, c.name)
-	}
-	return nil
+	return c.store().save(data)
 }
 
 // writeFileAtomically replaces path with data, readable by the owner only. A
@@ -251,11 +223,9 @@ func writeFileAtomically(path string, data []byte) error {
 func (c *federationCache) forget(accessToken string) {
 	fromKeyring, fromFile := c.copies()
 	if fromKeyring != nil && fromKeyring.AccessToken == accessToken {
-		_ = keyring.Delete(KeyringService, c.name)
+		_ = c.store().deleteFromKeychain()
 	}
 	if fromFile != nil && fromFile.AccessToken == accessToken {
-		if path, err := c.filePath(); err == nil {
-			_ = os.Remove(path)
-		}
+		_ = c.store().deleteFile()
 	}
 }
