@@ -1,7 +1,9 @@
 package auth
 
 import (
+	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/zalando/go-keyring"
 )
@@ -16,35 +18,51 @@ var setKeyring = keyring.Set
 type secretStore struct {
 	// account is the keychain account the document is stored under.
 	account string
-	// path returns the file the document falls back to.
-	path func() (string, error)
-	// fileOnly keeps the document out of the keychain.
-	fileOnly bool
+	// file is the name of the file the document falls back to.
+	file string
+	// dir holds the file when set, and the document is then kept out of the
+	// keychain. When empty the file is in the CLI configuration directory.
+	dir string
 	// writeFile writes the document to the file at path.
 	writeFile func(path string, data []byte) error
 }
 
-// read returns the document from each place that holds one. fileErr is why
-// the file could not be read, including when it does not exist.
-func (s secretStore) read() (fromKeychain, fromFile []byte, fileErr error) {
-	if !s.fileOnly {
-		if data, err := keyring.Get(KeyringService, s.account); err == nil {
-			fromKeychain = []byte(data)
+// path returns the file the document falls back to.
+func (s secretStore) path() (string, error) {
+	dir := s.dir
+	if dir == "" {
+		var err error
+		if dir, err = getConfigDir(); err != nil {
+			return "", fmt.Errorf("failed to get config directory: %w", err)
 		}
 	}
+	return filepath.Join(dir, s.file), nil
+}
+
+// readKeychain returns the copy in the keychain and whether there is one.
+func (s secretStore) readKeychain() ([]byte, bool) {
+	if s.dir != "" {
+		return nil, false
+	}
+	data, err := keyring.Get(KeyringService, s.account)
+	return []byte(data), err == nil
+}
+
+// readFile returns the copy in the file. The error is why it could not be
+// read, including when it does not exist.
+func (s secretStore) readFile() ([]byte, error) {
 	path, err := s.path()
 	if err != nil {
-		return fromKeychain, nil, err
+		return nil, err
 	}
-	fromFile, fileErr = os.ReadFile(path)
-	return fromKeychain, fromFile, fileErr
+	return os.ReadFile(path)
 }
 
 // save stores the document in the keychain, or in the file when the keychain
 // refuses it, and removes the copy it did not write.
 func (s secretStore) save(data []byte) error {
 	path, pathErr := s.path()
-	if !s.fileOnly {
+	if s.dir == "" {
 		if err := setKeyring(KeyringService, s.account, string(data)); err == nil {
 			if pathErr == nil {
 				_ = os.Remove(path)
@@ -65,7 +83,7 @@ func (s secretStore) save(data []byte) error {
 }
 
 func (s secretStore) deleteFromKeychain() error {
-	if s.fileOnly {
+	if s.dir != "" {
 		return nil
 	}
 	return keyring.Delete(KeyringService, s.account)

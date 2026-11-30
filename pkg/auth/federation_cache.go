@@ -139,29 +139,26 @@ func digest(parts ...string) string {
 
 // store is where the entry is kept.
 func (c *federationCache) store() secretStore {
-	return secretStore{account: c.name, fileOnly: c.dir != "", writeFile: writeFileAtomically, path: func() (string, error) {
-		dir := c.dir
-		if dir == "" {
-			var err error
-			if dir, err = getConfigDir(); err != nil {
-				return "", err
-			}
-		}
-		return filepath.Join(dir, c.name+".json"), nil
-	}}
+	return secretStore{account: c.name, file: c.name + ".json", dir: c.dir, writeFile: writeFileAtomically}
 }
 
 // copies returns the entry from each store that holds one.
 func (c *federationCache) copies() (fromKeyring, fromFile *federationCacheEntry) {
 	parse := func(data []byte) *federationCacheEntry {
 		var entry federationCacheEntry
-		if data == nil || json.Unmarshal(data, &entry) != nil {
+		if json.Unmarshal(data, &entry) != nil {
 			return nil
 		}
 		return &entry
 	}
-	keychainData, fileData, _ := c.store().read()
-	return parse(keychainData), parse(fileData)
+	store := c.store()
+	if data, ok := store.readKeychain(); ok {
+		fromKeyring = parse(data)
+	}
+	if data, err := store.readFile(); err == nil {
+		fromFile = parse(data)
+	}
+	return fromKeyring, fromFile
 }
 
 // load returns the cached token when this workload may still use it.

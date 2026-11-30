@@ -43,13 +43,7 @@ func (t *TokenStorage) IsExpired() bool {
 }
 
 // loginStore is where the saved login lives.
-var loginStore = secretStore{account: KeyringUser, writeFile: writeCredentialsFile, path: func() (string, error) {
-	configDir, err := getConfigDir()
-	if err != nil {
-		return "", fmt.Errorf("failed to get config directory: %w", err)
-	}
-	return filepath.Join(configDir, "credentials"), nil
-}}
+var loginStore = secretStore{account: KeyringUser, file: "credentials", writeFile: writeCredentialsFile}
 
 // writeCredentialsFile writes the saved login to the file at path in place,
 // keeping what the file already has: a symbolic link or a mount it is reached
@@ -139,37 +133,42 @@ func LoadTokens() (*TokenStorage, error) {
 }
 
 func loadTokens() (*TokenStorage, error) {
-	keychainData, fileData, fileErr := loginStore.read()
-	fromKeyring, keyringErr := parseTokens(keychainData, "keychain", SourceKeychain)
-	var fromFile *TokenStorage
-	switch {
-	case os.IsNotExist(fileErr):
-		fileErr = fmt.Errorf("no stored credentials found")
-	case fileErr != nil:
-		fileErr = fmt.Errorf("failed to read tokens from file: %w", fileErr)
-	default:
-		fromFile, fileErr = parseTokens(fileData, "file", SourceFile)
+	var fromKeyring *TokenStorage
+	if data, ok := loginStore.readKeychain(); ok {
+		fromKeyring, _ = decodeTokens(data, SourceKeychain)
 	}
+	fromFile, fileErr := loadTokensFromFile()
 	switch {
-	case keyringErr == nil && fileErr == nil && preferFile(fromFile, fromKeyring):
+	case fromKeyring != nil && fileErr == nil && preferFile(fromFile, fromKeyring):
 		return fromFile, nil
-	case keyringErr == nil:
+	case fromKeyring != nil:
 		return fromKeyring, nil
-	case fileErr == nil:
-		return fromFile, nil
 	default:
-		return nil, fileErr
+		return fromFile, fileErr
 	}
 }
 
-// parseTokens decodes a stored login. A store that holds nothing is an error.
-func parseTokens(data []byte, store, source string) (*TokenStorage, error) {
-	if data == nil {
-		return nil, keyring.ErrNotFound
+// loadTokensFromFile loads the login from the credentials file.
+func loadTokensFromFile() (*TokenStorage, error) {
+	data, err := loginStore.readFile()
+	if os.IsNotExist(err) {
+		return nil, fmt.Errorf("no stored credentials found")
 	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to read tokens from file: %w", err)
+	}
+	tokens, err := decodeTokens(data, SourceFile)
+	if err != nil {
+		return nil, fmt.Errorf("failed to unmarshal tokens from file: %w", err)
+	}
+	return tokens, nil
+}
+
+// decodeTokens decodes a stored login that LoadTokens found in source.
+func decodeTokens(data []byte, source string) (*TokenStorage, error) {
 	var tokens TokenStorage
 	if err := json.Unmarshal(data, &tokens); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal tokens from %s: %w", store, err)
+		return nil, err
 	}
 	tokens.Source = source
 	return &tokens, nil

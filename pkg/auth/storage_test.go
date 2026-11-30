@@ -326,6 +326,46 @@ func TestLoadTokensWithoutALogin(t *testing.T) {
 	}
 }
 
+// A copy that cannot be decoded is passed over for the other one, and a
+// credentials file that is the only copy says what is wrong with it.
+func TestLoadTokensWithAnUnreadableCopy(t *testing.T) {
+	const valid, corrupt = `{"access_token":"valid"}`, `{"access_token":`
+	for _, tc := range []struct {
+		name           string
+		keychain, file string
+		want, wantErr  string
+	}{
+		{"corrupt keychain entry beside a file", corrupt, valid, "valid", ""},
+		{"corrupt file beside a keychain entry", valid, corrupt, "valid", ""},
+		{"corrupt keychain entry alone", corrupt, "", "", "no stored credentials found"},
+		{"corrupt file alone", "", corrupt, "", "failed to unmarshal tokens from file: unexpected end of JSON input"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			storageFixture(t)
+			if tc.keychain != "" {
+				if err := keyring.Set(KeyringService, KeyringUser, tc.keychain); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.file != "" {
+				if err := os.WriteFile(credentialsFile(t), []byte(tc.file), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			loaded, err := LoadTokens()
+			if tc.wantErr != "" {
+				if err == nil || err.Error() != tc.wantErr {
+					t.Fatalf("LoadTokens() error = %v, want %s", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || loaded.AccessToken != tc.want {
+				t.Fatalf("LoadTokens() = %+v, %v, want the copy that can be read", loaded, err)
+			}
+		})
+	}
+}
+
 func TestDeleteTokens(t *testing.T) {
 	t.Run("removes both copies", func(t *testing.T) {
 		storageFixture(t)
