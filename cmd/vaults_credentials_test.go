@@ -65,6 +65,58 @@ func TestCredentialCreateAndUpdate(t *testing.T) {
 	}
 }
 
+func TestCredentialDomain(t *testing.T) {
+	t.Setenv("KERNEL_PROJECT", "")
+	for _, tt := range []struct {
+		name, verb, file, wantSpec string
+		flags                      []string
+	}{
+		{"spec domain", "create", `{"domain":"spec.example","fields":[{"name":"password","type":"password"}]}`, `{"provider":"kernel","domain":"spec.example","fields":[{"name":"password","type":"password"}]}`, nil},
+		{"create flag overrides spec", "create", `{"domain":"spec.example","fields":[{"name":"password","type":"password"}]}`, `{"provider":"kernel","domain":"flag.example","fields":[{"name":"password","type":"password"}]}`, []string{"--domain", "flag.example"}},
+		{"domain only", "update", "", `{"domain":"flag.example"}`, []string{"--domain", "flag.example"}},
+		{"explicit clear overrides spec", "update", `{"domain":"spec.example","description":"New title"}`, `{"domain":"","description":"New title"}`, []string{"--domain="}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+			client := vaultTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				var body map[string]json.RawMessage
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+				if tt.verb == "update" {
+					assert.Equal(t, http.MethodPatch, r.Method)
+					assert.Equal(t, "2", string(body["version"]))
+				} else {
+					assert.Equal(t, http.MethodPut, r.Method)
+				}
+				assert.JSONEq(t, tt.wantSpec, string(body["spec"]))
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, strings.Replace(credentialFixture, `"description":"Website login"`, `"description":"Website login","domain":"public.example"`, 1))
+			})
+			args := []string{"vaults", "credentials", tt.verb, "user", "login", "-o", "json"}
+			if tt.verb == "update" {
+				args = append(args, "--version", "2")
+			}
+			if tt.file != "" {
+				args = append(args, "--spec-file", credentialSpecFile(t, tt.file))
+			}
+			out, _, err := executeVaultCommand(t, client, append(args, tt.flags...)...)
+			require.NoError(t, err)
+			assert.Equal(t, 1, calls)
+			assert.Contains(t, out, `"domain": "public.example"`)
+			assert.NotContains(t, out, "never-print")
+		})
+	}
+}
+
+func TestCredentialDomainRequiresKernelProvider(t *testing.T) {
+	t.Setenv("KERNEL_PROJECT", "")
+	client := vaultTestClient(t, func(w http.ResponseWriter, r *http.Request) { t.Error("invalid input reached API") })
+	_, _, err := executeVaultCommand(t, client, "vaults", "credentials", "create", "user", "login", "--domain", "test.example", "--spec-file", credentialSpecFile(t, `{"provider":"managed_auth","connection_id":"connection-1"}`))
+	require.ErrorContains(t, err, "--domain is only supported for KERNEL-hosted credentials")
+	_, _, err = executeVaultCommand(t, client, "vaults", "credentials", "update", "user", "login", "--version", "2")
+	require.ErrorContains(t, err, "[spec-file domain]")
+}
+
 func TestCredentialWriteErrorsAreRedactedAndNotRetried(t *testing.T) {
 	for _, status := range []int{400, 409, 429, 500} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
@@ -76,7 +128,7 @@ func TestCredentialWriteErrorsAreRedactedAndNotRetried(t *testing.T) {
 				io.WriteString(w, `{"message":"secret-echo"}`)
 			})
 			c := VaultsCmd{vaults: &client.Vaults}
-			err := c.saveCredential(context.Background(), "user", "login", []byte(`{"fields":[{"name":"password","type":"password","value":"secret-echo"}]}`), false, 0, "", "json", false)
+			err := c.saveCredential(context.Background(), "user", "login", []byte(`{"fields":[{"name":"password","type":"password","value":"secret-echo"}]}`), nil, false, 0, "", "json", false)
 			require.Error(t, err)
 			assert.NotContains(t, err.Error(), "secret-echo")
 			assert.Equal(t, 1, calls)

@@ -3018,6 +3018,50 @@ func TestBrowsersUpdateCommand_ClearTimezoneAndSetLocale(t *testing.T) {
 	assert.Contains(t, outBuf.String(), "Locale: de-DE (override)")
 }
 
+func TestBrowsersUpdateCommand_CaptchaSolver(t *testing.T) {
+	flag := browsersUpdateCmd.Flags().Lookup("captcha-solver")
+	require.NotNil(t, flag)
+	assert.Equal(t, "true", flag.NoOptDefVal)
+
+	for _, tt := range []struct {
+		name, body, response string
+		args                 []string
+	}{
+		{"enabled", `{"captcha_solver_enabled":true}`, `{"session_id":"sess-1","captcha_solver":{"enabled":true}}`, []string{"--captcha-solver"}},
+		{"disabled", `{"captcha_solver_enabled":false}`, `{"session_id":"sess-1","captcha_solver":{"enabled":false}}`, []string{"--captcha-solver=false"}},
+		{"omitted", `{"name":"new-name"}`, `{"session_id":"sess-1","name":"new-name"}`, []string{"--name", "new-name"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			buf := capturePtermOutput(t)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, http.MethodPatch, r.Method)
+				assert.Equal(t, "/browsers/sess-1", r.URL.Path)
+				body, err := io.ReadAll(r.Body)
+				assert.NoError(t, err)
+				assert.JSONEq(t, tt.body, string(body))
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, tt.response)
+			}))
+			t.Cleanup(server.Close)
+			client := kernel.NewClient(option.WithBaseURL(server.URL), option.WithAPIKey("test"))
+			cmd := &cobra.Command{Use: "update"}
+			cmd.SetContext(context.WithValue(context.Background(), util.KernelClientKey, client))
+			cmd.Flags().Bool("captcha-solver", false, "")
+			cmd.Flags().String("name", "", "")
+			require.NoError(t, cmd.ParseFlags(tt.args))
+			require.NoError(t, runBrowsersUpdate(cmd, []string{"sess-1"}))
+			switch tt.name {
+			case "enabled":
+				assert.Contains(t, buf.String(), "CAPTCHA Solver: true")
+			case "disabled":
+				assert.Contains(t, buf.String(), "CAPTCHA Solver: false")
+			default:
+				assert.NotContains(t, buf.String(), "CAPTCHA Solver:")
+			}
+		})
+	}
+}
+
 func TestLocationFlagsRegistered(t *testing.T) {
 	for _, path := range [][]string{{"browsers", "create"}, {"browsers", "update"}} {
 		cmd, _, err := rootCmd.Find(path)

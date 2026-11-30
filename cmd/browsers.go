@@ -636,6 +636,7 @@ type BrowsersUpdateInput struct {
 	ProxyMode           string
 	ClearProxy          bool
 	DisableDefaultProxy BoolFlag
+	CaptchaSolver       BoolFlag
 	ProfileID           string
 	ProfileName         string
 	ProfileSaveChanges  BoolFlag
@@ -1507,11 +1508,14 @@ func (b BrowsersCmd) Update(ctx context.Context, in BrowsersUpdateInput) error {
 	}
 
 	// Validate that at least one update option is provided
-	if !hasProxyChange && !hasProfileChange && !hasViewportChange && in.Telemetry == "" && in.TelemetryCdpExclude == "" && !hasNameChange && !hasTagsChange && !hasStartURLChange && !hasLocationChange && !hasAllowedHostsChange {
-		return fmt.Errorf("must specify at least one of: --proxy-id, --proxy-name, --proxy-mode, --clear-proxy, --disable-default-proxy, --profile-id, --profile-name, --viewport, --telemetry, --telemetry-cdp-exclude, --name, --clear-name, --tag, --clear-tags, --start-url, --timezone, --clear-timezone, --locale, --clear-locale, --allowed-host, or --clear-allowed-hosts")
+	if !hasProxyChange && !in.CaptchaSolver.Set && !hasProfileChange && !hasViewportChange && in.Telemetry == "" && in.TelemetryCdpExclude == "" && !hasNameChange && !hasTagsChange && !hasStartURLChange && !hasLocationChange && !hasAllowedHostsChange {
+		return fmt.Errorf("must specify at least one of: --proxy-id, --proxy-name, --proxy-mode, --clear-proxy, --disable-default-proxy, --captcha-solver, --profile-id, --profile-name, --viewport, --telemetry, --telemetry-cdp-exclude, --name, --clear-name, --tag, --clear-tags, --start-url, --timezone, --clear-timezone, --locale, --clear-locale, --allowed-host, or --clear-allowed-hosts")
 	}
 
 	params := kernel.BrowserUpdateParams{}
+	if in.CaptchaSolver.Set {
+		params.CaptchaSolverEnabled = kernel.Bool(in.CaptchaSolver.Value)
+	}
 
 	// Handle name changes
 	if in.ClearName {
@@ -1641,6 +1645,9 @@ func (b BrowsersCmd) Update(ctx context.Context, in BrowsersUpdateInput) error {
 	}
 	if hasProfileChange {
 		pterm.Info.Printf("Profile save changes: %t\n", browser.ProfileSaveChanges)
+	}
+	if in.CaptchaSolver.Set && browser.JSON.CaptchaSolver.Valid() {
+		pterm.Info.Printf("CAPTCHA Solver: %t\n", browser.CaptchaSolver.Enabled)
 	}
 	if hasStartURLChange {
 		pterm.Info.Printf("Start URL: %s\n", util.OrDash(browser.StartURL))
@@ -3392,6 +3399,7 @@ var browsersUpdateCmd = &cobra.Command{
 Supported operations:
   - Select a proxy by ID or name (--proxy-id or --proxy-name)
   - Change proxy egress mode (--proxy-mode=direct or --proxy-mode=default)
+  - Enable or disable automatic CAPTCHA solving in a stealth browser (--captcha-solver or --captcha-solver=false)
   - Load a profile into a session that doesn't have one (--profile-id or --profile-name)
   - Change viewport dimensions (--viewport)
   - Force viewport resize during active live view or recording (--force with --viewport)
@@ -3402,6 +3410,8 @@ Supported operations:
   - Replace or remove the egress allowlist (--allowed-host or --clear-allowed-hosts)
 
 Notes:
+  - --captcha-solver applies immediately without restarting the browser or interrupting the current page.
+    Omit it to leave the solver unchanged.
   - Profiles can only be loaded into sessions that don't already have a profile.
   - --start-url navigation is best-effort: the update succeeds even if the page fails to load.
   - --start-url combined with --profile-id/--profile-name overrides the profile's restored tabs.
@@ -3478,6 +3488,7 @@ func init() {
 	browsersUpdateCmd.Flags().String("proxy-mode", "", "Proxy egress mode instead of a selected proxy: 'direct' for no proxy, or 'default' for Kernel's default stealth proxy when CAPTCHA solving is enabled and direct egress otherwise")
 	browsersUpdateCmd.Flags().Bool("clear-proxy", false, "Drop the selected proxy and restore default egress (same as --proxy-mode=default): Kernel's default stealth proxy with CAPTCHA solving, direct otherwise")
 	browsersUpdateCmd.Flags().Bool("disable-default-proxy", false, "Connect directly instead of through the default stealth proxy (same as --proxy-mode=direct); CAPTCHA solving remains enabled; use --disable-default-proxy=false to restore default egress")
+	browsersUpdateCmd.Flags().Bool("captcha-solver", false, "Enable or disable the CAPTCHA solver immediately (stealth browsers only); use --captcha-solver=false to disable, or omit to leave unchanged")
 	browsersUpdateCmd.Flags().String("profile-id", "", "Profile ID to load into the browser session (mutually exclusive with --profile-name)")
 	browsersUpdateCmd.Flags().String("profile-name", "", "Profile name to load into the browser session (mutually exclusive with --profile-id)")
 	browsersUpdateCmd.Flags().Bool("save-changes", false, "If set, save changes back to the profile when the session ends")
@@ -4214,6 +4225,7 @@ func runBrowsersUpdate(cmd *cobra.Command, args []string) error {
 	proxyMode, _ := cmd.Flags().GetString("proxy-mode")
 	clearProxy, _ := cmd.Flags().GetBool("clear-proxy")
 	disableDefaultProxy, _ := cmd.Flags().GetBool("disable-default-proxy")
+	captchaSolver, _ := cmd.Flags().GetBool("captcha-solver")
 	profileID, _ := cmd.Flags().GetString("profile-id")
 	profileName, _ := cmd.Flags().GetString("profile-name")
 	saveChanges, _ := cmd.Flags().GetBool("save-changes")
@@ -4244,6 +4256,7 @@ func runBrowsersUpdate(cmd *cobra.Command, args []string) error {
 		ProxyMode:                 proxyMode,
 		ClearProxy:                clearProxy,
 		DisableDefaultProxy:       BoolFlag{Set: cmd.Flags().Changed("disable-default-proxy"), Value: disableDefaultProxy},
+		CaptchaSolver:             BoolFlag{Set: cmd.Flags().Changed("captcha-solver"), Value: captchaSolver},
 		ProfileID:                 profileID,
 		ProfileName:               profileName,
 		ProfileSaveChanges:        BoolFlag{Set: cmd.Flags().Changed("save-changes"), Value: saveChanges},

@@ -154,7 +154,19 @@ const kernelEligibilityHelp = "eligible=false means do not authorize. for networ
 
 const kernelFundingStatusHelp = "funding_status is separate from purchase status. unavailable means the selected payment method is being removed or needs recovery, so authorize, fill, and confirmation are refused until it recovers. removed means the method is gone and this purchase cannot be paid; reconcile its prior outcome before creating a new purchase with another method. neither value rewrites what already happened to the purchase"
 
-const kernelWalletHelp = "share card_enrollment only with the intended cardholder privately, never open it for them. where add_payment_method is advertised, use it to enroll each card: hosted returns a 30-minute cardholder link, while --enrollment server returns a 5-minute card_ingest url for the card's issuer backend when configured. remove_payment_method removes one method without disconnecting the wallet. reconnect_required marks a legacy wallet awaiting an operator upgrade; reads preserve its state, and payments and deletion are refused until the upgrade. degraded: with user confirmation, delete the wallet only if the api permits it before creating a new wallet under a new key; reconcile unresolved child purchases first. connected may have zero cards and does not imply token eligibility; inspect wallets payment-methods"
+const kernelWalletHelp = `connected means the wallet is usable, even with no cards. invoke add_payment_method
+when advertised to enroll a card: hosted returns a 30-minute cardholder link; --enrollment
+server returns a 5-minute card_ingest url for the card's issuer backend when configured.
+share card_enrollment privately with the intended cardholder; never open it for them.
+invoke remove_payment_method to remove a card without disconnecting the wallet, even
+when removing the last card. use kernel vaults wallets payment-methods to check each
+card's eligibility before paying.
+
+only wallets created before add_payment_method have a default card (id card). a pending
+card's card_enrollment action is shown by wallets payment-methods, not on the wallet.
+pending_authorization, degraded, and reconnect_required are wallet states for legacy
+wallets awaiting an operator upgrade. reads preserve their state, and payments and
+deletion are refused until the upgrade.`
 
 const kernelReplacementHelp = "after user confirmation, delete only if the api permits it and create one new purchase item under a new key; reconcile unresolved outcomes first"
 

@@ -252,6 +252,7 @@ func TestOnePasswordFillOutcomes(t *testing.T) {
 		{200, `{"type":"1pw_fill","status":"fill_submitted"}`, "", "does not confirm"},
 		{200, `{"type":"1pw_fill","status":"fill_failed","error_code":"fillFailed"}`, "fill fill_failed", "fillFailed"},
 		{200, `{"type":"1pw_fill","status":"fill_unknown"}`, "fill fill_unknown", "1pw_fill can submit the form, so never retry automatically. check the page first before retrying."},
+		{200, `{"type":"1pw_fill","status":"fill_unknown","error_code":"newExtensionCode","debug":"secret-echo"}`, "fill fill_unknown", "newExtensionCode"},
 		{200, `{"type":"fill","status":"completed","fields":[]}`, "invalid 1pw_fill result", ""},
 		{403, `{"code":"destination_denied","message":"page is outside the approved login origin"}`, "destination_denied (http 403)", ""},
 		{409, `{"code":"conflict","message":"not ready"}`, "nothing was submitted", ""},
@@ -283,6 +284,7 @@ func TestOnePasswordFillOutcomes(t *testing.T) {
 				assert.NotContains(t, err.Error(), "secret-echo")
 			}
 			assert.Contains(t, out+text, tc.output)
+			assert.NotContains(t, out+text, "secret-echo")
 		})
 	}
 }

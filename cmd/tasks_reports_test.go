@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -173,6 +174,7 @@ func TestReportTypesListAndVersionGet(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "task-1", listParams.TaskID)
 	assert.Equal(t, int64(21), listParams.Limit.Value)
+	assert.False(t, listParams.Query.Valid())
 	assert.Contains(t, buf.String(), "task.result")
 	assert.Contains(t, buf.String(), "Has more: no")
 
@@ -186,6 +188,39 @@ func TestReportTypesListAndVersionGet(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "task.result", gotType)
 	assert.Equal(t, int64(2), gotVersion)
+}
+
+func TestReportTypesRankedQueryPagination(t *testing.T) {
+	var items []kernel.ReportTypeSummary
+	require.NoError(t, json.Unmarshal([]byte(`[{"type":"task.result"},{"type":"task.issue"}]`), &items))
+	query := `login "timed out" at $step \ path`
+	calls := 0
+	client := fakeReportTypesService{listFunc: func(params kernel.ReportTypeListParams) *pagination.OffsetPagination[kernel.ReportTypeSummary] {
+		calls++
+		assert.Equal(t, "task one", params.TaskID)
+		assert.True(t, params.Query.Valid())
+		assert.Equal(t, query, params.Query.Value)
+		assert.Equal(t, int64(2), params.Limit.Value)
+		assert.Equal(t, int64(1), params.Offset.Value)
+		return &pagination.OffsetPagination[kernel.ReportTypeSummary]{Items: items}
+	}}
+	c := ReportTypesCmd{reportTypes: client}
+	in := ReportTypesListInput{TaskID: "task one", Query: query, Project: "Test Project", Page: 2, PerPage: 1}
+	buf := capturePtermOutput(t)
+	require.NoError(t, c.List(context.Background(), in))
+	assert.Contains(t, buf.String(), "Page: 2 Per-page: 1 Items this page: 1 Has more: yes")
+	assert.Contains(t, buf.String(), `Next: kernel report-types list --page 3 --per-page 1 --task-id "task one" --query "login \"timed out\" at \$step \\ path" --project "Test Project"`)
+	assert.NotContains(t, buf.String(), "task.issue")
+
+	in.Output = "json"
+	buf.Reset()
+	out := captureStdout(t, func() { require.NoError(t, c.List(context.Background(), in)) })
+	assert.JSONEq(t, `{"items":[{"type":"task.result"}],"page":2,"per_page":1,"has_more":true}`, out)
+	assert.Empty(t, buf.String())
+
+	in.Query = strings.Repeat("é", 1001)
+	require.ErrorContains(t, c.List(context.Background(), in), "--query must be at most 1000 characters")
+	assert.Equal(t, 2, calls, "overlong query must not reach the API")
 }
 
 func TestTasksListJSONIncludesPageMetadata(t *testing.T) {

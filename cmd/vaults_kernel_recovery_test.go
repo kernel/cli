@@ -206,9 +206,9 @@ func TestKernelFillFieldUnavailableDoesNotAskForCardValues(t *testing.T) {
 }
 
 func TestKernelRecoveryJSONAndStateGuidance(t *testing.T) {
-	for _, status := range []string{"requested", "recovery_required", "expired", "declined", "degraded", "reconnect_required"} {
+	for _, status := range []string{"requested", "recovery_required", "expired", "declined", "pending_authorization", "degraded", "reconnect_required"} {
 		fixture := strings.Replace(kernelCardFixture, `"status":"requested"`, fmt.Sprintf(`"status":%q`, status), 1)
-		if status == "degraded" || status == "reconnect_required" {
+		if status == "pending_authorization" || status == "degraded" || status == "reconnect_required" {
 			fixture = strings.Replace(kernelWalletFixture, `"status":"pending_authorization"`, fmt.Sprintf(`"status":%q`, status), 1)
 		}
 		client := vaultTestClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -218,12 +218,12 @@ func TestKernelRecoveryJSONAndStateGuidance(t *testing.T) {
 		_, human, err := executeVaultCommand(t, client, "vaults", "items", "get", "checkout", "order-1")
 		require.NoError(t, err)
 		switch status {
-		case "degraded":
-			assert.Contains(t, human, "degraded: with user confirmation, delete the wallet only if the api permits it")
-		case "reconnect_required":
-			assert.Contains(t, human, "legacy wallet awaiting an operator upgrade")
+		case "pending_authorization", "degraded", "reconnect_required":
+			human = strings.Join(strings.Fields(human), " ")
+			assert.Contains(t, human, "legacy wallets awaiting an operator upgrade")
 			assert.Contains(t, human, "payments and deletion are refused until the upgrade")
-			assert.NotContains(t, human, "share the new card_enrollment")
+			assert.Contains(t, human, "card_enrollment action is shown by wallets payment-methods")
+			assert.NotContains(t, human, "delete the wallet only if the api permits it")
 		case "requested":
 			assert.Contains(t, human, "Visa may require")
 			assert.NotContains(t, human, "merchant decline")

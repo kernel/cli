@@ -502,7 +502,7 @@ func buildWorkloadIdentityAuthorization(in WorkloadIdentityAuthorizationInput) (
 	if err := validateRequiredBoundedString("--token-audience", in.TokenAudience, 2048); err != nil {
 		return kernel.WorkloadIdentityAuthorizationParam{}, false, fmt.Errorf("authorization replacement requires --token-audience: %w", err)
 	}
-	policy, err := parseAPIKeyPolicy[kernel.WorkloadIdentityAuthorizationPolicyParam](in.Policy)
+	policy, err := parseAPIKeyPolicy[kernel.WorkloadIdentityAuthorizationPolicyParam](in.Policy, "policy")
 	if err != nil {
 		return kernel.WorkloadIdentityAuthorizationParam{}, false, err
 	}
@@ -693,7 +693,7 @@ func addWorkloadIdentityFederationRuleMutationFlags(cmd *cobra.Command, update b
 	cmd.Flags().String("match-service-account", "", "Kubernetes service account name (maximum 253 characters)")
 	cmd.Flags().String("service-account-id", "", "Target Kernel service account ID")
 	cmd.Flags().String("project-id", "", "One project to which issued credentials are limited")
-	cmd.Flags().String("policy", "", "JSON allow policy in scoped API-key format; API-key administration actions are not allowed")
+	cmd.Flags().String("policy", "", "JSON allow policy in scoped API-key format; use exact actions, not action wildcards. API-key administration actions are not allowed")
 	cmd.Flags().String("token-audience", "", "Audience placed in the issued credential (maximum 2048 characters)")
 	cmd.Flags().Int64("max-token-ttl-seconds", 0, "Maximum issued credential lifetime, from 1 to 600 seconds (default 300)")
 	if update {
