@@ -3294,10 +3294,15 @@ var browsersCreateCmd = &cobra.Command{
 
 The host platform defaults to Linux. --platform-os controls the operating system
 that runs the browser, while --fingerprint-os only changes what a Linux browser
-reports to websites. macOS browsers are not available yet; requests currently
-return platform_unavailable. When available, macOS browsers are headful, run only
-in us-east, and cannot use memory, GPU, video memory, profiles, location overrides,
-or fingerprint overrides. Incompatible requests return unsupported_configuration
+reports to websites.
+
+Request a macOS browser with --platform-os macos. macOS availability is limited;
+requests may return platform_unavailable when macOS capacity is unavailable.
+
+macOS browsers are headful only: omit --headless or set --headless=false.
+Omit --region or set it to us-east. Do not pass --gpu (even --gpu=false),
+--video-memory, --memory, --profile-id, --profile-name, --timezone, --locale,
+or --fingerprint-os. Incompatible requests return unsupported_configuration
 and identify the offending fields.`,
 	RunE: runBrowsersCreate,
 }

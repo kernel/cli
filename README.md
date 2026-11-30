@@ -1675,12 +1675,21 @@ kernel logs my-app --since 1h --with-timestamps
 
 ### Browser management
 
+Use `--platform-os macos` to request a headful macOS browser with limited
+availability. Leave the region unset or use `--region us-east`. Do not set GPU,
+video memory, memory, profile, location, or fingerprint options. The API may
+return `platform_unavailable` when macOS capacity is unavailable. See
+`kernel browsers create --help` for the full flag restrictions.
+
 ```bash
 # List all browsers
 kernel browsers list
 
-# Create a new browser session
+# Create a new browser session (Linux by default)
 kernel browsers create
+
+# Request a headful macOS browser (limited availability)
+kernel browsers create --platform-os macos
 
 # Create a browser with a longer timeout (up to 72 hours)
 kernel browsers create --timeout 3600
