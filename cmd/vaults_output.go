@@ -682,7 +682,7 @@ func printVaultItemGuidance(item *kernel.VaultItemUnion, actions vaultItemAction
 			} else {
 				switch item.State.Status {
 				case "requested", "pending_authorization", "ready":
-					pterm.Info.Println("Visa may require passkey approval through spend_approval; an alias-mode card may instead require fresh security-code collection. share the link privately and never open it for the cardholder; an unused link expires after 30 minutes. alias-mode cards normally expire five minutes after collection. ready means card details are available, not that the merchant charged the card; fill and submit before expires_at.")
+					pterm.Info.Println("Visa may require passkey approval through spend_approval; an alias-mode card may instead require fresh security-code collection. share the link privately and never open it for the cardholder; an unused link expires after 30 minutes. alias-mode cards expire by default five or fifteen minutes after collection, depending on the card's storage backend. ready means card details are available, not that the merchant charged the card; fill and submit before expires_at.")
 				}
 				switch item.State.Status {
 				case "ready", "declined", "expired", "consumed":

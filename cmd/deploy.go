@@ -57,8 +57,11 @@ resources. For runtime callbacks, include an invocations:write statement on
 projects/<project-id>/*. This grant is not added automatically. Do not include
 api_keys:issue_beyond_expiry.
 
-If you omit --runtime-policy, a caller with a policy grants only project-wide
-invocations:write; a caller without a policy keeps an unrestricted runtime key.
+If you omit --runtime-policy and your credential has a policy, the runtime key gets
+project-wide invocations:write and any of browsers:create, browsers:use, and
+browsers:delete that the caller holds, also project-wide. For callback-only access,
+pass a policy with just the invocations:write grant. If your credential has no
+policy, omitting --runtime-policy keeps an unrestricted runtime key.
 The policy outlives the deploying credential. Each invocation gets a fresh key
 valid for 65 minutes from issuance. Scoped invokers must have permissions that
 cover the runtime policy.`

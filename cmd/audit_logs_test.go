@@ -71,15 +71,15 @@ func TestAuditLogsSearchBuildsParamsAndPrintsTable(t *testing.T) {
 	c := AuditLogsCmd{auditLogs: fake}
 
 	err := c.Search(context.Background(), AuditLogsSearchInput{
-		Start:         "2026-07-01",
-		End:           "2026-07-02T15:00:00Z",
-		Search:        "browsers",
-		Method:        "POST",
-		ExcludeMethod: "OPTIONS",
-		Service:       "api",
-		AuthStrategy:  "api_key",
-		UserIDs:       []string{"user_123", "user_456"},
-		Limit:         50,
+		Start:          "2026-07-01",
+		End:            "2026-07-02T15:00:00Z",
+		Search:         "browsers",
+		Method:         "POST",
+		ExcludeMethods: []string{"OPTIONS"},
+		Service:        "api",
+		AuthStrategy:   "api_key",
+		UserIDs:        []string{"user_123", "user_456"},
+		Limit:          50,
 	})
 	require.NoError(t, err)
 
@@ -187,7 +187,18 @@ func TestAuditLogsSearchExcludesGetByDefault(t *testing.T) {
 }
 
 func TestAuditLogExcludeMethodsDeduplicatesDefaultGetCaseInsensitively(t *testing.T) {
-	assert.Equal(t, []string{"GET"}, auditLogExcludeMethods("", "get", false))
+	methods, err := auditLogExcludeMethods("", []string{"get", "POST", "post", "PATCH"}, false)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"GET", "POST", "PATCH"}, methods)
+}
+
+func TestAuditLogExcludeMethodsLimitIncludesDefault(t *testing.T) {
+	excluded := []string{"POST", "PATCH", "PUT", "HEAD", "DELETE", "OPTIONS", "CONNECT", "TRACE", "PROPFIND", "MOVE"}
+	_, err := auditLogExcludeMethods("", excluded, false)
+	require.ErrorContains(t, err, "at most 10 methods including the default GET exclusion")
+	methods, err := auditLogExcludeMethods("", excluded, true)
+	require.NoError(t, err)
+	assert.Equal(t, excluded, methods)
 }
 
 func TestAuditLogsSearchIncludeGetDisablesDefaultExclusion(t *testing.T) {
@@ -223,16 +234,16 @@ func TestAuditLogsSearchExcludeMethodStacksWithDefaultGetExclusion(t *testing.T)
 	buf := capturePtermOutput(t)
 	fake := &FakeAuditLogsService{
 		ListAutoPagingFunc: func(ctx context.Context, query kernel.AuditLogListParams, opts ...option.RequestOption) *pagination.PageTokenPaginationAutoPager[kernel.AuditLogEntry] {
-			assert.Equal(t, []string{"GET", "post"}, query.ExcludeMethod)
+			assert.Equal(t, []string{"GET", "post", "OPTIONS"}, query.ExcludeMethod)
 			values, err := query.URLQuery()
 			require.NoError(t, err)
-			assert.Equal(t, "GET,post", values.Get("exclude_method"))
+			assert.Equal(t, "GET,post,OPTIONS", values.Get("exclude_method"))
 			return auditLogPager(sampleAuditLogEntry("DELETE", "/deleted"))
 		},
 	}
 	c := AuditLogsCmd{auditLogs: fake}
 
-	err := c.Search(context.Background(), AuditLogsSearchInput{ExcludeMethod: "post", Limit: 100})
+	err := c.Search(context.Background(), AuditLogsSearchInput{ExcludeMethods: []string{"post", "OPTIONS"}, Limit: 100})
 	require.NoError(t, err)
 
 	out := buf.String()
@@ -249,7 +260,7 @@ func TestAuditLogsSearchIncludeGetWithExcludeMethodSendsUserExclusion(t *testing
 	}
 	c := AuditLogsCmd{auditLogs: fake}
 
-	err := c.Search(context.Background(), AuditLogsSearchInput{IncludeGet: true, ExcludeMethod: "POST", Limit: 100})
+	err := c.Search(context.Background(), AuditLogsSearchInput{IncludeGet: true, ExcludeMethods: []string{"POST"}, Limit: 100})
 	require.NoError(t, err)
 }
 

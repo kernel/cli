@@ -2860,6 +2860,7 @@ type BrowsersFSWriteFileInput struct {
 type BrowsersExtensionsUploadInput struct {
 	Identifier     string
 	ExtensionPaths []string
+	ExtensionNames []string
 }
 
 func (b BrowsersCmd) FSNewDirectory(ctx context.Context, in BrowsersFSNewDirInput) error {
@@ -3196,10 +3197,25 @@ func (b BrowsersCmd) FSWriteFile(ctx context.Context, in BrowsersFSWriteFileInpu
 	return nil
 }
 
+var browserExtensionFolderName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,255}$`)
+
 func (b BrowsersCmd) ExtensionsUpload(ctx context.Context, in BrowsersExtensionsUploadInput) error {
 	if b.browsers == nil {
 		pterm.Error.Println("browsers service not available")
 		return nil
+	}
+	if len(in.ExtensionNames) > 0 && len(in.ExtensionNames) != len(in.ExtensionPaths) {
+		return fmt.Errorf("pass one --name per extension path, in the same order, or omit --name")
+	}
+	seen := make(map[string]bool, len(in.ExtensionNames))
+	for _, name := range in.ExtensionNames {
+		if !browserExtensionFolderName.MatchString(name) || name == "." || name == ".." {
+			return fmt.Errorf("invalid extension --name %q: use 1-255 letters, digits, dots, underscores, or hyphens, excluding '.' and '..'", name)
+		}
+		if seen[name] {
+			return fmt.Errorf("duplicate extension --name %q", name)
+		}
+		seen[name] = true
 	}
 	br, err := b.browsers.Get(ctx, in.Identifier, kernel.BrowserGetParams{})
 	if err != nil {
@@ -3224,7 +3240,7 @@ func (b BrowsersCmd) ExtensionsUpload(ctx context.Context, in BrowsersExtensions
 		}
 	}()
 
-	for _, extPath := range in.ExtensionPaths {
+	for i, extPath := range in.ExtensionPaths {
 		info, err := os.Stat(extPath)
 		if err != nil {
 			pterm.Error.Printf("Failed to stat %s: %v\n", extPath, err)
@@ -3235,15 +3251,19 @@ func (b BrowsersCmd) ExtensionsUpload(ctx context.Context, in BrowsersExtensions
 			return nil
 		}
 
-		extName := generateRandomExtensionName()
-		tempZipPath := filepath.Join(os.TempDir(), fmt.Sprintf("kernel-ext-%s.zip", extName))
+		randomName := generateRandomExtensionName()
+		extName := randomName
+		if len(in.ExtensionNames) > 0 {
+			extName = in.ExtensionNames[i]
+		}
+		tempZipPath := filepath.Join(os.TempDir(), fmt.Sprintf("kernel-ext-%s.zip", randomName))
+		tempZipFiles = append(tempZipFiles, tempZipPath)
 
 		pterm.Info.Printf("Zipping %s as %s...\n", extPath, extName)
 		if err := util.ZipDirectory(extPath, tempZipPath, nil); err != nil {
 			pterm.Error.Printf("Failed to zip %s: %v\n", extPath, err)
 			return nil
 		}
-		tempZipFiles = append(tempZipFiles, tempZipPath)
 
 		zipFile, err := os.Open(tempZipPath)
 		if err != nil {
@@ -3266,9 +3286,9 @@ func (b BrowsersCmd) ExtensionsUpload(ctx context.Context, in BrowsersExtensions
 	}
 
 	if len(extensions) == 1 {
-		pterm.Success.Println("Successfully uploaded 1 extension and restarted Chromium")
+		pterm.Success.Println("Successfully uploaded 1 extension")
 	} else {
-		pterm.Success.Printf("Successfully uploaded %d extensions and restarted Chromium\n", len(extensions))
+		pterm.Success.Printf("Successfully uploaded %d extensions\n", len(extensions))
 	}
 	return nil
 }
@@ -3303,6 +3323,10 @@ Use --status=active to search all active sessions.`,
 	RunE: runBrowsersList,
 }
 
+const browserProfileStorageLoadHelp = `Loading a profile from the organization's own storage bucket returns
+409 profile_storage_unavailable if storage is paused or unreachable, or if the
+object lacks a profile archive header or is larger than 4 GiB.`
+
 var browsersCreateCmd = &cobra.Command{
 	Use:   "create",
 	Short: "Create a new browser session",
@@ -3310,11 +3334,14 @@ var browsersCreateCmd = &cobra.Command{
 
 The host platform defaults to Linux. --platform-os controls the operating system
 that runs the browser, while --fingerprint-os only changes what a Linux browser
-reports to websites. macOS browsers are not available yet; requests currently
-return platform_unavailable. When available, macOS browsers are headful, run only
-in us-east, and cannot use memory, GPU, video memory, profiles, location overrides,
-or fingerprint overrides. Incompatible requests return unsupported_configuration
-and identify the offending fields.`,
+reports to websites. macOS browsers are headful and run only in us-east. Requests
+can return 503 platform_unavailable when no macOS capacity is configured.
+On macOS, --headless=true, --memory, --gpu, --video-memory, --profile-id,
+--profile-name, --fingerprint-os, and a region other than us-east return
+400 unsupported_configuration and list the offending fields. --locale and
+--timezone overrides do not change placement.
+
+` + browserProfileStorageLoadHelp,
 	RunE: runBrowsersCreate,
 }
 
@@ -3395,7 +3422,13 @@ A 409 can mean the browser is no longer running (browser_not_active), a pooled b
 was released or reacquired (browser_lease_changed), or it is briefly busy (browser_busy).
 Retry only browser_busy, or resolve the current pooled-browser lease before making a new
 explicit save. The command doesn't retry on its own; if it is interrupted, the save may
-still finish, so check the profile before saving again.`,
+still finish, so check the profile before saving again.
+
+This command cannot save to a profile in the organization's own storage bucket
+(400 unsupported_profile_storage). Instead, load that profile with --save-changes
+so changes are saved at the end of the session. Saving to a new profile that would
+use that bucket returns the same 400, or 409 profile_storage_unavailable if that
+storage is paused.`,
 	Args: cobra.ExactArgs(1),
 	RunE: runBrowsersSaveProfile,
 }
@@ -3445,7 +3478,9 @@ Notes:
     Supported on leased pooled browsers: the pool's allowlist is restored before reuse, or the
     browser is destroyed if it cannot be safely restored. If the update fails, retry it: the
     new list may already apply to some requests.
-  - Allowlists filter Kernel-managed egress only, not all browser VM traffic.`,
+  - Allowlists filter Kernel-managed egress only, not all browser VM traffic.
+
+` + browserProfileStorageLoadHelp,
 	Args: func(cmd *cobra.Command, args []string) error {
 		if len(args) == 0 {
 			return fmt.Errorf("missing required argument: browser ID or name\n\nUsage: kernel browsers update <id-or-name> [flags]")
@@ -3503,7 +3538,7 @@ func init() {
 	browsersUpdateCmd.Flags().Bool("save-changes", false, "If set, save changes back to the profile when the session ends")
 	browsersUpdateCmd.Flags().String("viewport", "", "Browser viewport WIDTHxHEIGHT[@RATE] (positive dimensions; headful browsers require width and height of at least 64)")
 	browsersUpdateCmd.Flags().Bool("force", false, "Force viewport resize even when a live view or recording/replay is active")
-	browsersUpdateCmd.Flags().String("telemetry", "", "Update telemetry: --telemetry=all (reset to default set), --telemetry=off (disable), or --telemetry=console,network (merge those categories into the current selection)")
+	browsersUpdateCmd.Flags().String("telemetry", "", "Update telemetry: --telemetry=all (reset to default set), --telemetry=off (disable), or merge a comma-separated category list into the current selection. "+telemetryCategoryFlagHelp)
 	browsersUpdateCmd.Flags().String("telemetry-cdp-exclude", "", "Leave the named CDP methods out of control telemetry's cdp_command events, comma-separated (e.g. Input.dispatchMouseEvent,Page.captureScreenshot); --telemetry-cdp-exclude=none clears the list. Excluded commands are still relayed to the browser, they just produce no event")
 	browsersUpdateCmd.Flags().String("name", "", "Set a new unique name for the browser session (mutually exclusive with --clear-name)")
 	browsersUpdateCmd.Flags().Bool("clear-name", false, "Clear the browser session name")
@@ -3673,7 +3708,16 @@ func init() {
 
 	// extensions
 	extensionsRoot := &cobra.Command{Use: "extensions", Short: "Add browser extensions to a running instance"}
-	extensionsUpload := &cobra.Command{Use: "upload <id> <extension-path>...", Short: "Upload one or more unpacked extensions and restart Chromium", Args: cobra.MinimumNArgs(2), RunE: runBrowsersExtensionsUpload}
+	extensionsUpload := &cobra.Command{
+		Use:   "upload <id> <extension-path>...",
+		Short: "Upload one or more unpacked extensions to a browser",
+		Long: `Upload and activate one or more unpacked Chromium extensions. Each directory
+must contain manifest.json. Chromium may restart if live activation fails or
+enterprise policy requires it.`,
+		Args: cobra.MinimumNArgs(2),
+		RunE: runBrowsersExtensionsUpload,
+	}
+	extensionsUpload.Flags().StringArray("name", nil, "Folder name under /home/kernel/extensions (1-255 letters, digits, dots, underscores, or hyphens); repeat once per path in order, or omit to generate names")
 	extensionsRoot.AddCommand(extensionsUpload)
 	browsersCmd.AddCommand(extensionsRoot)
 
@@ -3803,7 +3847,7 @@ unrestricted code execution inside the browser VM and is not sandboxed.`,
 	browsersCreateCmd.Flags().String("memory", "", "Memory for a non-GPU browser session. Headless: '1GiB' (default), '2GiB' or '4GiB'. Headful: '8GiB' (default) or '16GiB'")
 	browsersCreateCmd.Flags().String("video-memory", "", "Video memory (VRAM) for a GPU browser session (requires --gpu): '3GiB' (default, 4 vCPU/6GiB memory) or '6GiB' (8 vCPU/12GiB memory)")
 	browsersCreateCmd.Flags().String("fingerprint-os", "", "Closed beta browser fingerprint OS override: linux or macos. Contact Kernel to enable; requires --captcha-solver=true, --headless=false, --gpu=false, and default memory")
-	browsersCreateCmd.Flags().String("platform-os", "", "Browser host operating system: linux (default) or macos; see command help for macOS availability and restrictions")
+	browsersCreateCmd.Flags().String("platform-os", "", "Browser host operating system: linux (default) or macos (headful, us-east only, subject to capacity); see command help for restrictions")
 	browsersCreateCmd.Flags().String("invocation-id", "", "Associate the browser session with an invocation")
 	browsersCreateCmd.Flags().Bool("kiosk", false, "Launch browser in kiosk mode")
 	browsersCreateCmd.Flags().IntP("timeout", "t", 60, "Timeout in seconds for the browser session")
@@ -3827,7 +3871,7 @@ unrestricted code execution inside the browser VM and is not sandboxed.`,
 	browsersCreateCmd.Flags().StringArray("vault", nil, "Vault ID or name to attach for credential/card fill at creation (repeatable, max 20; incompatible with pools; see vaults --help)")
 	browsersCreateCmd.Flags().String("pool-id", "", "Browser pool ID to acquire from (mutually exclusive with --pool-name)")
 	browsersCreateCmd.Flags().String("pool-name", "", "Browser pool name to acquire from (mutually exclusive with --pool-id)")
-	browsersCreateCmd.Flags().String("telemetry", "", "Configure telemetry (opt-in): --telemetry=all (default set), --telemetry=off (disable), or --telemetry=console,network (capture exactly those categories)")
+	browsersCreateCmd.Flags().String("telemetry", "", "Configure telemetry (opt-in): --telemetry=all (default set), --telemetry=off (disable), or a comma-separated category list that overrides the default set. "+telemetryCategoryFlagHelp)
 	browsersCreateCmd.Flags().String("telemetry-cdp-exclude", "", "Leave the named CDP methods out of control telemetry's cdp_command events, comma-separated (e.g. Input.dispatchMouseEvent,Page.captureScreenshot); --telemetry-cdp-exclude=none clears the list. Excluded commands are still relayed to the browser, they just produce no event")
 	browsersCreateCmd.Flags().String("telemetry-export-otlp", "", "Export captured telemetry over OTLP to one of the org's configured destinations, by ID or name; --telemetry-export-otlp=off disables export. Implies --telemetry=all when --telemetry is not set, since export requires capture")
 	browsersCreateCmd.Flags().String("telemetry-storage", "", "Whether to persist captured telemetry to Kernel storage: on (default) or off. Turning storage off requires --telemetry-export-otlp=<destination> in the same command, so events are only available on the live stream and through the export; it cannot be changed after the browser is created")
@@ -4643,7 +4687,8 @@ func runBrowsersExtensionsUpload(cmd *cobra.Command, args []string) error {
 	client := getKernelClient(cmd)
 	svc := client.Browsers
 	b := BrowsersCmd{browsers: &svc}
-	return b.ExtensionsUpload(cmd.Context(), BrowsersExtensionsUploadInput{Identifier: args[0], ExtensionPaths: args[1:]})
+	names, _ := cmd.Flags().GetStringArray("name")
+	return b.ExtensionsUpload(cmd.Context(), BrowsersExtensionsUploadInput{Identifier: args[0], ExtensionPaths: args[1:], ExtensionNames: names})
 }
 
 func runBrowsersComputerClickMouse(cmd *cobra.Command, args []string) error {

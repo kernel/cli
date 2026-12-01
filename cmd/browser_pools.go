@@ -934,8 +934,12 @@ var browserPoolsDeleteCmd = &cobra.Command{
 var browserPoolsAcquireCmd = &cobra.Command{
 	Use:   "acquire <id-or-name>",
 	Short: "Acquire a browser from the pool",
-	Args:  cobra.ExactArgs(1),
-	RunE:  runBrowserPoolsAcquire,
+	Long: `Wait for a browser from the pool. If the request times out, rerun it to keep
+waiting. The acquired browser uses the pool's idle timeout.
+
+` + browserProfileStorageLoadHelp,
+	Args: cobra.ExactArgs(1),
+	RunE: runBrowserPoolsAcquire,
 }
 
 var browserPoolsReleaseCmd = &cobra.Command{
@@ -964,7 +968,7 @@ func init() {
 	browserPoolsCreateCmd.Flags().String("name", "", "Optional unique name for the pool")
 	browserPoolsCreateCmd.Flags().Int64("size", 0, "Number of browsers in the pool")
 	_ = browserPoolsCreateCmd.MarkFlagRequired("size")
-	browserPoolsCreateCmd.Flags().Int64("fill-rate", 0, "Percentage of the pool to fill per minute (default 25 when omitted; 0 is allowed)")
+	browserPoolsCreateCmd.Flags().Int64("fill-rate", 0, "Percentage of the pool to fill per minute (minimum 0, default 25; most organizations are capped at 25)")
 	browserPoolsCreateCmd.Flags().Int64("timeout", 0, "Idle timeout in seconds")
 	browserPoolsCreateCmd.Flags().Bool("stealth", false, "Deprecated: enable CAPTCHA solving and, if no proxy flag is set, use Kernel's default stealth proxy; prefer --captcha-solver and a proxy flag")
 	browserPoolsCreateCmd.Flags().Bool("captcha-solver", false, "Enable automatic CAPTCHA solving for pool browsers (off by default); use --proxy-mode=default to also select Kernel's default stealth proxy")
@@ -987,7 +991,7 @@ func init() {
 	browserPoolsCreateCmd.Flags().String("viewport", "", "Browser viewport WIDTHxHEIGHT[@RATE] (positive dimensions; headful browsers require width and height of at least 64)")
 	browserPoolsCreateCmd.Flags().String("chrome-policy", "", "Custom Chrome enterprise policy as a JSON object")
 	browserPoolsCreateCmd.Flags().String("chrome-policy-file", "", "Read Chrome enterprise policy (JSON object) from a file (use '-' for stdin)")
-	browserPoolsCreateCmd.Flags().String("telemetry", "", "Configure telemetry for browsers warmed into the pool (opt-in): --telemetry=all (default set), --telemetry=off (disable), or --telemetry=console,network (capture exactly those categories)")
+	browserPoolsCreateCmd.Flags().String("telemetry", "", "Configure telemetry for browsers warmed into the pool (opt-in): --telemetry=all (default set), --telemetry=off (disable), or a comma-separated category list that overrides the default set. "+telemetryCategoryFlagHelp)
 	browserPoolsCreateCmd.Flags().String("telemetry-cdp-exclude", "", "Leave the named CDP methods out of control telemetry's cdp_command events, comma-separated (e.g. Input.dispatchMouseEvent,Page.captureScreenshot); --telemetry-cdp-exclude=none clears the list. Excluded commands are still relayed to the browser, they just produce no event")
 	browserPoolsCreateCmd.MarkFlagsMutuallyExclusive("chrome-policy", "chrome-policy-file")
 
@@ -995,7 +999,7 @@ func init() {
 
 	browserPoolsUpdateCmd.Flags().String("name", "", "Update the pool name")
 	browserPoolsUpdateCmd.Flags().Int64("size", 0, "Number of browsers in the pool")
-	browserPoolsUpdateCmd.Flags().Int64("fill-rate", 0, "Fill rate per minute")
+	browserPoolsUpdateCmd.Flags().Int64("fill-rate", 0, "Replace the percentage of the pool to fill per minute (minimum 0; most organizations are capped at 25); omit to leave unchanged")
 	browserPoolsUpdateCmd.Flags().Int64("timeout", 0, "Idle timeout in seconds")
 	browserPoolsUpdateCmd.Flags().Bool("stealth", false, "Deprecated: enable CAPTCHA solving and, without a proxy flag, move direct egress to Kernel's default stealth proxy; prefer --captcha-solver and a proxy flag")
 	browserPoolsUpdateCmd.Flags().Bool("captcha-solver", false, "Set automatic CAPTCHA solving for newly-warmed browsers without selecting a proxy; use --captcha-solver=false to disable")
@@ -1033,7 +1037,7 @@ func init() {
 	browserPoolsUpdateCmd.MarkFlagsMutuallyExclusive("clear-proxy-routes", "clear-private-hosts")
 	browserPoolsUpdateCmd.MarkFlagsMutuallyExclusive("allowed-host", "clear-allowed-hosts")
 	browserPoolsUpdateCmd.MarkFlagsMutuallyExclusive("allowed-host", "clear-private-hosts")
-	browserPoolsUpdateCmd.Flags().String("telemetry", "", "Update pool telemetry: --telemetry=all (reset to default set), --telemetry=off (disable), or --telemetry=console,network (merge those categories into the current selection). Applies only to browsers warmed after the update.")
+	browserPoolsUpdateCmd.Flags().String("telemetry", "", "Update pool telemetry: --telemetry=all (reset to default set), --telemetry=off (disable), or merge a comma-separated category list into the current selection. Applies only to browsers warmed after the update. "+telemetryCategoryFlagHelp)
 	browserPoolsUpdateCmd.Flags().String("telemetry-cdp-exclude", "", "Leave the named CDP methods out of control telemetry's cdp_command events, comma-separated (e.g. Input.dispatchMouseEvent,Page.captureScreenshot); --telemetry-cdp-exclude=none clears the list. Excluded commands are still relayed to the browser, they just produce no event")
 	browserPoolsUpdateCmd.Flags().Bool("discard-all-idle", false, "Discard all idle browsers")
 	addJSONOutputFlag(browserPoolsUpdateCmd)
@@ -1045,7 +1049,7 @@ func init() {
 	browserPoolsAcquireCmd.Flags().String("start-url", "", "URL to navigate the acquired browser to, overriding the pool's start URL for this acquire only (best-effort)")
 	browserPoolsAcquireCmd.Flags().Bool("start-replay", false, "Start replay recording immediately for this acquired browser; omit to use the pool's configured default, or use --start-replay=false to disable it for this lease")
 	browserPoolsAcquireCmd.Flags().StringArray("tag", nil, "Set a tag KEY=VALUE on the acquired session (repeatable; applies to this lease)")
-	browserPoolsAcquireCmd.Flags().String("telemetry", "", "Telemetry override for this lease only, merged onto the pool's config: --telemetry=all, --telemetry=off, or --telemetry=console,network")
+	browserPoolsAcquireCmd.Flags().String("telemetry", "", "Telemetry override for this lease only: --telemetry=all (reset to default set), --telemetry=off (disable), or merge a comma-separated category list into the pool's config. "+telemetryCategoryFlagHelp)
 	browserPoolsAcquireCmd.Flags().String("profile-id", "", "Profile ID to load into the acquired browser for this lease (mutually exclusive with --profile-name; the browser is destroyed and replaced on release)")
 	browserPoolsAcquireCmd.Flags().String("profile-name", "", "Profile name to load into the acquired browser for this lease (mutually exclusive with --profile-id; the browser is destroyed and replaced on release)")
 	browserPoolsAcquireCmd.Flags().Bool("save-changes", false, "If set, save changes back to the acquire-time profile when the session ends")

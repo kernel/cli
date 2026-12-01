@@ -1312,9 +1312,10 @@ func TestBrowsersCreate_WithPlatformOS(t *testing.T) {
 func TestBrowsersPlatformAndCostHelp(t *testing.T) {
 	require.NotNil(t, browsersCreateCmd.Flags().Lookup("platform-os"))
 	assert.Contains(t, browsersCreateCmd.Long, "--fingerprint-os")
-	assert.Contains(t, browsersCreateCmd.Long, "not available yet")
+	assert.Contains(t, browsersCreateCmd.Long, "503 platform_unavailable when no macOS capacity is configured")
 	assert.Contains(t, browsersCreateCmd.Long, "us-east")
-	assert.Contains(t, browsersCreateCmd.Long, "unsupported_configuration")
+	assert.Contains(t, browsersCreateCmd.Long, "400 unsupported_configuration")
+	assert.Contains(t, browsersCreateCmd.Long, "--timezone overrides do not change placement")
 
 	require.NotNil(t, browsersGetCmd.Flags().Lookup("include-cost"))
 	assert.Contains(t, browsersGetCmd.Long, "provisional usage cost")
@@ -1329,6 +1330,52 @@ func TestBrowsersPlatformAndCostHelp(t *testing.T) {
 	tagUsage := browsersListCmd.Flags().Lookup("tag").Usage
 	assert.Contains(t, tagUsage, "last 24 hours")
 	assert.Contains(t, tagUsage, "--status=active")
+}
+
+func TestBrowserProfileStorageHelp(t *testing.T) {
+	for _, cmd := range []*cobra.Command{browsersCreateCmd, browsersUpdateCmd, browserPoolsAcquireCmd} {
+		assert.Contains(t, cmd.Long, "409 profile_storage_unavailable")
+		assert.Contains(t, cmd.Long, "4 GiB")
+	}
+	assert.Contains(t, browsersSaveProfileCmd.Long, "400 unsupported_profile_storage")
+	assert.Contains(t, browsersSaveProfileCmd.Long, "--save-changes")
+	assert.Contains(t, profilesCreateCmd.Long, "409 profile_storage_unavailable")
+	assert.Contains(t, profilesDownloadCmd.Long, "512 MiB")
+	assert.Contains(t, authConnectionsCreateCmd.Long, "400 profile_storage_unavailable")
+}
+
+func TestBrowsersExtensionsUpload_Names(t *testing.T) {
+	setupStdoutCapture(t)
+	paths := []string{t.TempDir(), t.TempDir()}
+	for _, dir := range paths {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(`{"manifest_version":3,"name":"Test","version":"1"}`), 0o600))
+	}
+	names := []string{"my-extension", "second_ext"}
+	calls := 0
+	b := BrowsersCmd{browsers: &FakeBrowsersService{
+		GetFunc: func(ctx context.Context, id string, params kernel.BrowserGetParams, _ ...option.RequestOption) (*kernel.BrowserGetResponse, error) {
+			return &kernel.BrowserGetResponse{SessionID: id}, nil
+		},
+		LoadExtensionsFunc: func(ctx context.Context, id string, params kernel.BrowserLoadExtensionsParams, _ ...option.RequestOption) error {
+			calls++
+			assert.Equal(t, "browser-1", id)
+			require.Len(t, params.Extensions, len(names))
+			for i, ext := range params.Extensions {
+				assert.Equal(t, names[i], ext.Name)
+				assert.NotNil(t, ext.ZipFile)
+			}
+			return nil
+		},
+	}}
+	in := BrowsersExtensionsUploadInput{Identifier: "browser-1", ExtensionPaths: paths, ExtensionNames: names}
+	require.NoError(t, b.ExtensionsUpload(context.Background(), in))
+	in.ExtensionNames = []string{"one"}
+	require.ErrorContains(t, b.ExtensionsUpload(context.Background(), in), "one --name per extension path")
+	in.ExtensionNames = []string{"one", "one"}
+	require.ErrorContains(t, b.ExtensionsUpload(context.Background(), in), "duplicate extension --name")
+	in.ExtensionNames = []string{"one", ".."}
+	require.ErrorContains(t, b.ExtensionsUpload(context.Background(), in), "invalid extension --name")
+	assert.Equal(t, 1, calls)
 }
 
 func TestBrowsersCreate_WithCaptchaSolver(t *testing.T) {

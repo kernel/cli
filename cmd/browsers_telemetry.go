@@ -53,40 +53,52 @@ type BrowsersTelemetryEventsInput struct {
 	Output     string
 }
 
-// parseTelemetryCategories parses a comma-separated list of category names to
-// enable into a BrowserTelemetryCategoriesConfigParam. Selection is opt-in:
-// only the listed categories are captured; everything else is off.
+const telemetryCategoryFlagHelp = "Default categories: control, connection, system, and captcha. Use CATEGORY=false to turn one off (e.g. --telemetry=console,system=false)."
+
+// parseTelemetryCategories parses a comma-separated list of category overrides.
+// A bare name enables the category. Omitted categories keep their defaults or
+// existing values, depending on the endpoint.
 func parseTelemetryCategories(s string) (kernel.BrowserTelemetryCategoriesConfigParam, error) {
 	p := kernel.BrowserTelemetryCategoriesConfigParam{}
-	on := func() kernel.BrowserTelemetryCategoryConfigParam {
-		return kernel.BrowserTelemetryCategoryConfigParam{Enabled: kernel.Opt(true)}
-	}
 	for _, part := range strings.Split(s, ",") {
-		name := strings.TrimSpace(part)
-		if name == "" {
+		part = strings.TrimSpace(part)
+		if part == "" {
 			continue
 		}
+		name, value, specified := strings.Cut(part, "=")
+		name = strings.TrimSpace(name)
+		enabled := true
+		if specified {
+			switch strings.TrimSpace(value) {
+			case "true":
+			case "false":
+				enabled = false
+			default:
+				return p, fmt.Errorf("invalid telemetry setting %q: a category value must be true or false", part)
+			}
+		}
+		category := kernel.BrowserTelemetryCategoryConfigParam{Enabled: kernel.Bool(enabled)}
 		switch name {
 		case "console":
-			p.Console = on()
+			p.Console = category
 		case "network":
-			p.Network = on()
+			p.Network = category
 		case "page":
-			p.Page = on()
+			p.Page = category
 		case "interaction":
-			p.Interaction = on()
+			p.Interaction = category
 		case "control":
-			p.Control = kernel.BrowserTelemetryControlConfigParam{Enabled: kernel.Opt(true)}
+			p.Control.Enabled = category.Enabled
 		case "connection":
-			p.Connection = on()
+			p.Connection = category
 		case "system":
-			p.System = on()
+			p.System = category
 		case "screenshot":
-			p.Screenshot = on()
+			p.Screenshot = category
 		case "platform":
-			p.Platform = on()
+			p.Platform = category
 		case "captcha":
-			p.Captcha = on()
+			p.Captcha = category
 		default:
 			return p, fmt.Errorf("unknown category %q: must be one of %s", name, strings.Join(settableCategories, ", "))
 		}
@@ -166,7 +178,7 @@ func parseTelemetryCdpExcludedMethods(s string) ([]kernel.BrowserCdpCommandMetho
 
 // resolveTelemetryFlag interprets the --telemetry and --telemetry-cdp-exclude flag
 // values shared by every browser and browser-pool command: "all" enables the default
-// set, "off" disables capture, and a comma-separated list opts into exactly those
+// set, "off" disables capture, and a comma-separated list overrides the named
 // categories. Excluded CDP methods are merged into the control category independently
 // of the selection, so they survive a later update that only names categories. It
 // returns the resolved (enabled, browser) pair so each endpoint can assemble its own

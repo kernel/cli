@@ -197,6 +197,8 @@ only for checkouts without prepare_checkout; prepared checkouts use the preparat
 // origin until expires_at. Mastercard purchases need no hosted approval. a Visa purchase
 // returns spend_approval: the cardholder approves it with a Visa passkey before the code is
 // issued, or supplies a fresh security code when agentic token issuance is unavailable.
+// alias-mode cards expire by default five or fifteen minutes after security-code collection,
+// depending on the card's storage backend. use expires_at; an expired card needs a new purchase.
 // single_use_card instead stores caller-supplied card details and is ready on creation.
 // it supports only fill, on any https page in merchant_url's registrable domain, and fill
 // does not consume it. updates are not supported in either mode.

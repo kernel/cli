@@ -144,12 +144,12 @@ func TestAuditLogsDownloadExcludeMethodStacksWithDefaultGetExclusion(t *testing.
 	body := auditLogGzip(t, "{\"method\":\"DELETE\",\"n\":2}\n")
 	service := &FakeAuditLogsService{
 		ExportChunkFunc: func(ctx context.Context, query kernel.AuditLogExportChunkParams, opts ...option.RequestOption) (*http.Response, error) {
-			assert.Equal(t, []string{"GET", "post"}, query.ExcludeMethod)
+			assert.Equal(t, []string{"GET", "post", "OPTIONS"}, query.ExcludeMethod)
 			return auditLogChunkResponse(auditLogTestChunk{body: body, rows: 1}), nil
 		},
 	}
 	in := auditLogsDownloadInput(outPath)
-	in.ExcludeMethod = "post"
+	in.ExcludeMethods = []string{"post", "OPTIONS"}
 
 	require.NoError(t, (AuditLogsCmd{auditLogs: service}).Download(context.Background(), in))
 	assert.Equal(t, "{\"method\":\"DELETE\",\"n\":2}\n", readAuditLogGzip(t, outPath))

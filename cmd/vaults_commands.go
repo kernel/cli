@@ -88,8 +88,9 @@ otherwise, the api resolves the project from your credentials and its defaults.
 vault names, item keys, and project ownership are immutable.
 
 1. create/select a vault, then create a provider wallet and follow any returned action.
-   for kernel, share a hosted card_enrollment url with the cardholder, or use
-   add_payment_method --enrollment server when the card's issuer will post to card_ingest.
+   a KERNEL wallet starts connected and empty, with no action. use items invoke
+   add_payment_method for each card and share the returned card_enrollment url with the
+   cardholder, or pass --enrollment server when the card's issuer will post to card_ingest.
    for Shop Pay, share shop_pay_oauth. a VGS wallet instead binds a required VGS provider
    configuration and connects without storing cards or payment methods. card details and
    OAuth approval stay with their provider.
@@ -130,7 +131,7 @@ permitted checkout domains are displayed when returned. Link card/payment_reques
 card fill is limited to the origin where the purchase was authorized (or merchant_url's origin
 when authorized without a checkout); payment-method-funded KERNEL card, KERNEL payment_request,
 and VGS card fill use merchant_url's exact origin, while a KERNEL single-use card uses its
-registrable domain. AgentCard domains are provider-assigned. there is no domain-setting api.
+registrable domain. AgentCard domains are provider-assigned. payment fill domains cannot be set separately.
 never supply card data, VGS aliases, OAuth codes, ciphertext, or secrets in shell arguments. use
 protected file or stdin inputs where documented, including cards create --spec-file for a
 single-use KERNEL card or VGS card.
@@ -290,7 +291,8 @@ or CAPTURE. an APPROVED outcome may add order_id (1..255 characters) and order_u
 max 2048 characters); other outcomes may add failure_code (1..64 lowercase letters, digits,
 or underscores). payment_declined is only for DECLINED, which accepts no other failure code.
 Shop Pay forwards the order details or failure code to Shop Pay. KERNEL cards store these
-with the purchase without reporting them to the issuer. unknown fields are rejected. never infer success; each purchase accepts one report. ` + kernelTransactionHelp + `.
+with the purchase without reporting them to the issuer. unknown fields are rejected.
+never infer success; each purchase accepts one report. ` + kernelTransactionHelp + `.
 add_payment_method is valid only when advertised by a connected KERNEL wallet.
 --enrollment hosted is the default and returns a single-use card_enrollment url for the
 cardholder that expires after 30 minutes. --enrollment server returns a single-use

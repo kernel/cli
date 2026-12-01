@@ -211,7 +211,8 @@ var reportTypesListCmd = &cobra.Command{
 Use --query to describe what you want to report in your own words. Each page is
 ranked by relevance to that text, not to the task; the report type need not share
 any words with the query. Without a query or when ranking is unavailable, types
-are listed by name. Use kernel report-types get to inspect a type's JSON Schema.`,
+are listed by name. If the API rate-limits the request (HTTP 429), wait before
+retrying. Use kernel report-types get to inspect a type's JSON Schema.`,
 	Args: cobra.NoArgs,
 	RunE: runReportTypesList,
 }

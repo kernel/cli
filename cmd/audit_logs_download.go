@@ -21,19 +21,19 @@ import (
 )
 
 type AuditLogsDownloadInput struct {
-	Start         string
-	End           string
-	Search        string
-	Method        string
-	ExcludeMethod string
-	IncludeGet    bool
-	Service       string
-	AuthStrategy  string
-	UserIDs       []string
-	ChunkSize     Int64Flag
-	Format        string
-	To            string
-	Force         bool
+	Start          string
+	End            string
+	Search         string
+	Method         string
+	ExcludeMethods []string
+	IncludeGet     bool
+	Service        string
+	AuthStrategy   string
+	UserIDs        []string
+	ChunkSize      Int64Flag
+	Format         string
+	To             string
+	Force          bool
 }
 
 const (
@@ -225,7 +225,10 @@ func buildAuditLogsDownloadParams(in AuditLogsDownloadInput) (kernel.AuditLogExp
 	if in.Method != "" {
 		params.Method = kernel.String(in.Method)
 	}
-	params.ExcludeMethod = auditLogExcludeMethods(in.Method, in.ExcludeMethod, in.IncludeGet)
+	params.ExcludeMethod, err = auditLogExcludeMethods(in.Method, in.ExcludeMethods, in.IncludeGet)
+	if err != nil {
+		return params, err
+	}
 	if in.Service != "" {
 		params.Service = kernel.String(in.Service)
 	}
@@ -300,7 +303,7 @@ func runAuditLogsDownload(cmd *cobra.Command, args []string) error {
 	end, _ := cmd.Flags().GetString("end")
 	search, _ := cmd.Flags().GetString("search")
 	method, _ := cmd.Flags().GetString("method")
-	excludeMethod, _ := cmd.Flags().GetString("exclude-method")
+	excludeMethods, _ := cmd.Flags().GetStringSlice("exclude-method")
 	includeGet, _ := cmd.Flags().GetBool("include-get")
 	service, _ := cmd.Flags().GetString("service")
 	authStrategy, _ := cmd.Flags().GetString("auth-strategy")
@@ -312,7 +315,7 @@ func runAuditLogsDownload(cmd *cobra.Command, args []string) error {
 
 	return c.Download(cmd.Context(), AuditLogsDownloadInput{
 		Start: start, End: end, Search: search, Method: method,
-		ExcludeMethod: excludeMethod, IncludeGet: includeGet, Service: service,
+		ExcludeMethods: excludeMethods, IncludeGet: includeGet, Service: service,
 		AuthStrategy: authStrategy, UserIDs: userIDs, Format: format,
 		ChunkSize: Int64Flag{Set: cmd.Flags().Changed("chunk-size"), Value: chunkSize},
 		To:        to, Force: force,
@@ -337,7 +340,7 @@ func init() {
 	auditLogsDownloadCmd.Flags().String("end", "", "Exclusive end of the export window, RFC3339 or YYYY-MM-DD (required)")
 	auditLogsDownloadCmd.Flags().String("search", "", "Free-text search")
 	auditLogsDownloadCmd.Flags().String("method", "", "Filter by HTTP method")
-	auditLogsDownloadCmd.Flags().String("exclude-method", "", "Exclude an HTTP method")
+	auditLogsDownloadCmd.Flags().StringSlice("exclude-method", nil, auditLogExcludeMethodHelp)
 	auditLogsDownloadCmd.Flags().Bool("include-get", false, "Include GET requests, which are excluded by default")
 	auditLogsDownloadCmd.Flags().String("service", "", "Filter by service")
 	auditLogsDownloadCmd.Flags().String("auth-strategy", "", "Filter by authentication strategy")

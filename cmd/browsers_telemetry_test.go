@@ -14,6 +14,7 @@ import (
 	"github.com/kernel/kernel-go-sdk/packages/pagination"
 	"github.com/kernel/kernel-go-sdk/packages/ssestream"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // captureStdout redirects os.Stdout for the duration of the test and returns
@@ -333,10 +334,21 @@ func TestParseTelemetryCategories_OptInList(t *testing.T) {
 	}
 	assert.True(t, p.Control.Enabled.Valid())
 	assert.True(t, p.Control.Enabled.Value)
-	// Unlisted categories are omitted (opt-in: the instance treats them as off).
+	// Unlisted categories are omitted so the API can apply defaults.
 	assert.False(t, p.Console.Enabled.Valid())
 	assert.False(t, p.Page.Enabled.Valid())
 	assert.False(t, p.Screenshot.Enabled.Valid())
+}
+
+func TestParseTelemetryCategories_ExplicitFalse(t *testing.T) {
+	p, err := buildUpdateTelemetryParam("console,control=false,system = false", "Page.captureScreenshot")
+	require.NoError(t, err)
+	raw, err := json.Marshal(p)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"browser":{"console":{"enabled":true},"control":{"enabled":false,"cdp":{"excluded_methods":["Page.captureScreenshot"]}},"system":{"enabled":false}}}`, string(raw))
+
+	_, err = parseTelemetryCategories("network=invalid")
+	require.ErrorContains(t, err, "category value must be true or false")
 }
 
 func TestParseTelemetryCategories_InvalidCategory(t *testing.T) {
