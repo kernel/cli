@@ -513,16 +513,19 @@ func TestCredentialConnectOnePasswordUnavailable(t *testing.T) {
 func TestVaultItemsListShowsCredentialSite(t *testing.T) {
 	t.Setenv("KERNEL_PROJECT", "")
 	kernelCredential := `{"id":"credential-1","key":"hn","type":"credential","version":1,"spec":{"provider":"kernel","description":"Hacker News","fields":[{"name":"username","type":"text","required":true,"sensitive":false}]},"state":{"provider":"kernel","status":"ready","fields":{"username":{"has_value":true}}},"available_operations":[],"available_expansions":[],"created_at":"2026-09-01T00:00:00Z","updated_at":"2026-09-01T00:00:00Z"}`
+	withDomain := strings.Replace(kernelCredential, `"description":"Hacker News"`, `"description":"Example","domain":"example.com"`, 1)
+	withDomain = strings.Replace(withDomain, `"key":"hn"`, `"key":"example"`, 1)
 	storedToken := strings.Replace(onePasswordCredentialFixture, `"account":"onepassword",`, `"access_token_expires_at":"2026-10-01T00:00:00Z",`, 1)
 	client := vaultTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, "["+kernelCredential+","+onePasswordCredentialFixture+","+onePasswordAccountFixture+"]")
+		io.WriteString(w, "["+kernelCredential+","+withDomain+","+onePasswordCredentialFixture+","+onePasswordAccountFixture+"]")
 	})
 	out, text, err := executeVaultCommand(t, client, "vaults", "items", "list", "user")
 	require.NoError(t, err)
 	output := out + text
 	assert.Contains(t, output, "Site")
 	assert.Contains(t, output, "Hacker News")
+	assert.Contains(t, output, "example.com")
 	assert.Contains(t, output, "https://github.com")
 
 	client = vaultTestClient(t, func(w http.ResponseWriter, r *http.Request) {

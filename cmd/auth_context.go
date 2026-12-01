@@ -112,8 +112,9 @@ var authContextCmd = &cobra.Command{
 
 Displays the authenticated principal, organization, credential scope, and effective request scope.
 For service-account credentials, it also shows the effective policy and sanitized workload-identity
-issuer, federation-rule, and external-subject digest metadata. Assertions and credential secrets are
-never returned.`,
+issuer, federation-rule, and external-subject digest metadata. API-key policies show concrete
+allowed actions, not the wildcard shorthand used to set them. Assertions and credential secrets
+are never returned.`,
 	Args: cobra.NoArgs,
 	RunE: runAuthContext,
 }

@@ -53,8 +53,9 @@ const deployRuntimePolicyHelp = `Use --runtime-policy with a JSON policy to set 
 into each invocation. This requires scoped deployments to be enabled. Grants must
 stay within the deployment's project and, if your credential has a policy, within
 its permissions. Use exact action names and existing IDs when naming specific
-resources. Include invocations:write on projects/<project-id>/* for runtime
-callbacks; it is not added automatically. Do not include api_keys:issue_beyond_expiry.
+resources. For runtime callbacks, include an invocations:write statement on
+projects/<project-id>/*. This grant is not added automatically. Do not include
+api_keys:issue_beyond_expiry.
 
 If you omit --runtime-policy, a caller with a policy grants only project-wide
 invocations:write; a caller without a policy keeps an unrestricted runtime key.
@@ -155,7 +156,7 @@ func deploymentParamsFromFlags(cmd *cobra.Command) (kernel.DeploymentNewParams, 
 		if region != string(kernel.DeploymentNewParamsRegionAwsUsEast1a) {
 			return params, fmt.Errorf("invalid --region value: %s (must be %s)", region, kernel.DeploymentNewParamsRegionAwsUsEast1a)
 		}
-		params.Region = kernel.DeploymentNewParamsRegion(region)
+		params.Region = kernel.DeploymentNewParamsRegionAwsUsEast1a
 	}
 	if cmd.Flags().Changed("runtime-policy") {
 		raw, _ := cmd.Flags().GetString("runtime-policy")
@@ -227,7 +228,7 @@ func runDeployGithub(cmd *cobra.Command, args []string) error {
 	startTime := time.Now()
 	resp, err := client.Deployments.New(cmd.Context(), params, option.WithMaxRetries(0))
 	if err != nil {
-		return fmt.Errorf("post deployments: %w", err)
+		return util.CleanedUpSdkError{Err: err}
 	}
 	return followDeployment(cmd.Context(), client, resp.ID, startTime, output, option.WithMaxRetries(0))
 }

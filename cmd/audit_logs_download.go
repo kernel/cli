@@ -30,6 +30,7 @@ type AuditLogsDownloadInput struct {
 	Service       string
 	AuthStrategy  string
 	UserIDs       []string
+	ChunkSize     Int64Flag
 	Format        string
 	To            string
 	Force         bool
@@ -37,6 +38,7 @@ type AuditLogsDownloadInput struct {
 
 const (
 	auditLogsDownloadMaxRange   = 30 * 24 * time.Hour
+	auditLogsMaxChunkSize       = 50000
 	auditLogsChunkAttempts      = 7
 	auditLogsChunkMaxRetryDelay = 8 * time.Second
 )
@@ -203,6 +205,12 @@ func buildAuditLogsDownloadParams(in AuditLogsDownloadInput) (kernel.AuditLogExp
 
 	params.Start = start
 	params.End = end
+	if in.ChunkSize.Set {
+		if in.ChunkSize.Value < 1 || in.ChunkSize.Value > auditLogsMaxChunkSize {
+			return params, fmt.Errorf("--chunk-size must be between 1 and %d", auditLogsMaxChunkSize)
+		}
+		params.Limit = kernel.Int(in.ChunkSize.Value)
+	}
 	switch in.Format {
 	case "", "jsonl.gz":
 		params.Format = kernel.AuditLogExportChunkParamsFormatJSONLGz
@@ -297,6 +305,7 @@ func runAuditLogsDownload(cmd *cobra.Command, args []string) error {
 	service, _ := cmd.Flags().GetString("service")
 	authStrategy, _ := cmd.Flags().GetString("auth-strategy")
 	userIDs, _ := cmd.Flags().GetStringArray("user-id")
+	chunkSize, _ := cmd.Flags().GetInt64("chunk-size")
 	format, _ := cmd.Flags().GetString("format")
 	to, _ := cmd.Flags().GetString("to")
 	force, _ := cmd.Flags().GetBool("force")
@@ -305,7 +314,8 @@ func runAuditLogsDownload(cmd *cobra.Command, args []string) error {
 		Start: start, End: end, Search: search, Method: method,
 		ExcludeMethod: excludeMethod, IncludeGet: includeGet, Service: service,
 		AuthStrategy: authStrategy, UserIDs: userIDs, Format: format,
-		To: to, Force: force,
+		ChunkSize: Int64Flag{Set: cmd.Flags().Changed("chunk-size"), Value: chunkSize},
+		To:        to, Force: force,
 	})
 }
 
@@ -332,6 +342,7 @@ func init() {
 	auditLogsDownloadCmd.Flags().String("service", "", "Filter by service")
 	auditLogsDownloadCmd.Flags().String("auth-strategy", "", "Filter by authentication strategy")
 	auditLogsDownloadCmd.Flags().StringArray("user-id", nil, "Filter by user ID (repeatable)")
+	auditLogsDownloadCmd.Flags().Int64("chunk-size", auditLogsMaxChunkSize, "Maximum records per chunk (1–50000); does not limit the total download")
 	auditLogsDownloadCmd.Flags().String("format", "jsonl.gz", "Export format: jsonl.gz or jsonl")
 	auditLogsDownloadCmd.Flags().String("to", "", "Output file path (defaults to a name derived from the window and --format)")
 	auditLogsDownloadCmd.Flags().Bool("force", false, "Overwrite the output file")

@@ -249,7 +249,7 @@ func newVaultCredentialsCommand() *cobra.Command {
 				return getVaultsHandler(cmd).saveCredential(cmd.Context(), args[0], args[1], data, domain, update, version, expectedID, vaultOutput(cmd), open)
 			},
 		}
-		domainUsage := "KERNEL-hosted only: site hostname, without scheme or path (up to 253 characters); overrides domain in --spec-file"
+		domainUsage := "KERNEL-hosted only: display hostname without scheme or path (up to 253 characters), visible to anyone with the collection link; overrides domain in --spec-file"
 		if update {
 			cmd.Long += `
 update applies to KERNEL-hosted credentials only. pass --spec-file or change the domain

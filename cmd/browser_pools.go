@@ -146,7 +146,7 @@ func formatPoolTelemetry(cfg kernel.BrowserTelemetryConfig) string {
 type BrowserPoolsCreateInput struct {
 	Name                   string
 	Size                   int64
-	FillRate               int64
+	FillRate               Int64Flag
 	TimeoutSeconds         int64
 	Stealth                BoolFlag
 	CaptchaSolver          BoolFlag
@@ -198,8 +198,11 @@ func (c BrowserPoolsCmd) Create(ctx context.Context, in BrowserPoolsCreateInput)
 	if in.Name != "" {
 		params.Name = kernel.String(in.Name)
 	}
-	if in.FillRate > 0 {
-		params.FillRatePerMinute = kernel.Int(in.FillRate)
+	if in.FillRate.Set {
+		if in.FillRate.Value < 0 {
+			return fmt.Errorf("--fill-rate must be zero or greater")
+		}
+		params.FillRatePerMinute = kernel.Int(in.FillRate.Value)
 	}
 	if in.TimeoutSeconds > 0 {
 		params.TimeoutSeconds = kernel.Int(in.TimeoutSeconds)
@@ -874,8 +877,8 @@ var browserPoolsListCmd = &cobra.Command{
 	RunE:  runBrowserPoolsList,
 }
 
-const poolProxyHelp = `Select a proxy with --proxy-id or --proxy-name, or set --proxy-mode instead.
-'direct' forces direct egress. 'default' uses KERNEL's default stealth proxy when
+const poolProxyHelp = `To configure egress, use only one of --proxy-id, --proxy-name, or --proxy-mode.
+'direct' forces direct egress. 'default' uses Kernel's default stealth proxy when
 CAPTCHA solving is enabled and direct egress otherwise. Proxy selection does not
 change CAPTCHA solving.`
 
@@ -885,9 +888,9 @@ var browserPoolsCreateCmd = &cobra.Command{
 	Long: `Create a browser pool with the specified size and configuration.
 
 ` + poolProxyHelp + ` If no proxy flag is set, the pool uses direct egress unless
---stealth=true selects the default stealth proxy. --stealth=true also enables
-CAPTCHA solving and cannot be combined with --captcha-solver=false. Prefer
---captcha-solver and an explicit proxy setting instead.`,
+--stealth=true selects the default stealth proxy. Stealth mode is off by default.
+--stealth=true also enables CAPTCHA solving and cannot be combined with
+--captcha-solver=false. Prefer --captcha-solver and an explicit proxy setting.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: runBrowserPoolsCreate,
 }
@@ -905,11 +908,12 @@ var browserPoolsUpdateCmd = &cobra.Command{
 	Long: `Update a browser pool. Omitted fields leave existing values unchanged.
 
 ` + poolProxyHelp + ` Proxy changes apply to browsers warmed after the update.
-Use --clear-proxy by itself to remove a previously selected proxy. Enabling
---captcha-solver on a pool with direct egress keeps direct egress unless you also
-select a proxy or use --stealth=true. Without a proxy flag, --stealth=true moves a
-pool on direct egress to the default stealth proxy. --stealth=true cannot be
-combined with --captcha-solver=false; prefer explicit solver and proxy settings.
+Use --clear-proxy to remove a previously selected proxy; do not combine it with
+other proxy flags. Enabling --captcha-solver on a pool with direct egress keeps
+that egress unless you also change the proxy or use --stealth=true. Without a proxy
+flag, --stealth=true moves a pool on direct egress to the default stealth proxy.
+--stealth=true cannot be combined with --captcha-solver=false; prefer explicit
+solver and proxy settings.
 
 Network flags replace the pool's whole network object. Use --expected-network with the
 exact network object from the last 'browser-pools get -o json' response (or '{}' when it
@@ -960,10 +964,10 @@ func init() {
 	browserPoolsCreateCmd.Flags().String("name", "", "Optional unique name for the pool")
 	browserPoolsCreateCmd.Flags().Int64("size", 0, "Number of browsers in the pool")
 	_ = browserPoolsCreateCmd.MarkFlagRequired("size")
-	browserPoolsCreateCmd.Flags().Int64("fill-rate", 0, "Fill rate per minute")
+	browserPoolsCreateCmd.Flags().Int64("fill-rate", 0, "Percentage of the pool to fill per minute (default 25 when omitted; 0 is allowed)")
 	browserPoolsCreateCmd.Flags().Int64("timeout", 0, "Idle timeout in seconds")
-	browserPoolsCreateCmd.Flags().Bool("stealth", false, "Deprecated: enable CAPTCHA solving and, if no proxy flag is set, use KERNEL's default stealth proxy; prefer --captcha-solver and --proxy-mode")
-	browserPoolsCreateCmd.Flags().Bool("captcha-solver", false, "Enable automatic CAPTCHA solving for pool browsers (off by default); use --proxy-mode=default to also select KERNEL's default stealth proxy")
+	browserPoolsCreateCmd.Flags().Bool("stealth", false, "Deprecated: enable CAPTCHA solving and, if no proxy flag is set, use Kernel's default stealth proxy; prefer --captcha-solver and a proxy flag")
+	browserPoolsCreateCmd.Flags().Bool("captcha-solver", false, "Enable automatic CAPTCHA solving for pool browsers (off by default); use --proxy-mode=default to also select Kernel's default stealth proxy")
 	browserPoolsCreateCmd.Flags().Bool("headless", false, "Enable headless mode")
 	browserPoolsCreateCmd.Flags().Bool("kiosk", false, "Enable kiosk mode")
 	browserPoolsCreateCmd.Flags().String("memory", "", "Memory for browsers in the pool. Headless: '1GiB' (default), '2GiB' or '4GiB'. Headful: '8GiB' (default) or '16GiB'")
@@ -973,7 +977,7 @@ func init() {
 	browserPoolsCreateCmd.Flags().String("profile-name", "", "Profile name")
 	browserPoolsCreateCmd.Flags().String("proxy-id", "", "ID of a proxy in the pool's project (mutually exclusive with --proxy-name and --proxy-mode)")
 	browserPoolsCreateCmd.Flags().String("proxy-name", "", "Name of exactly one active proxy in the pool's project (mutually exclusive with --proxy-id and --proxy-mode)")
-	browserPoolsCreateCmd.Flags().String("proxy-mode", "", "Egress mode instead of a selected proxy: 'direct' for no proxy, 'default' for KERNEL's default stealth proxy with CAPTCHA solving, direct otherwise")
+	browserPoolsCreateCmd.Flags().String("proxy-mode", "", "Egress mode instead of a selected proxy: 'direct' for no proxy, 'default' for Kernel's default stealth proxy with CAPTCHA solving, direct otherwise")
 	browserPoolsCreateCmd.Flags().String("region", "", "Geographic region for the pool: 'us-east', 'us-west', 'eu-west', or 'ap-southeast'. Fixed once the pool is created; requires a Start-Up or Enterprise plan and defaults to us-east")
 	browserPoolsCreateCmd.Flags().StringSlice("private-host", nil, "Destinations browsers in the pool reach directly through their own network instead of Kernel-managed egress, for private hosts on a VPN or tunnel they join (repeat or comma-separated, max 32). Accepts hostname patterns ('*.example.ts.net'), IPs ('10.1.30.63', '[fd00::1]'), and private CIDRs ('100.64.0.0/10'). Replaces the default private ranges (RFC1918, 100.64.0.0/10, fc00::/7); omit to keep them")
 	browserPoolsCreateCmd.Flags().StringArray("proxy-route", nil, "Route HOST[,HOST...]=PROXY through a proxy for browsers in the pool (repeatable, max 10 routes and 50 hosts per route). PROXY is an ID by default; use id:ID or name:NAME explicitly. Exact hosts beat wildcards (longer suffixes win); *.example.com excludes example.com. Unmatched hosts use the pool's selected proxy or egress mode. Requires proxy v3")
@@ -993,7 +997,7 @@ func init() {
 	browserPoolsUpdateCmd.Flags().Int64("size", 0, "Number of browsers in the pool")
 	browserPoolsUpdateCmd.Flags().Int64("fill-rate", 0, "Fill rate per minute")
 	browserPoolsUpdateCmd.Flags().Int64("timeout", 0, "Idle timeout in seconds")
-	browserPoolsUpdateCmd.Flags().Bool("stealth", false, "Deprecated: enable CAPTCHA solving and, without a proxy flag, move direct egress to KERNEL's default stealth proxy; prefer --captcha-solver and --proxy-mode")
+	browserPoolsUpdateCmd.Flags().Bool("stealth", false, "Deprecated: enable CAPTCHA solving and, without a proxy flag, move direct egress to Kernel's default stealth proxy; prefer --captcha-solver and a proxy flag")
 	browserPoolsUpdateCmd.Flags().Bool("captcha-solver", false, "Set automatic CAPTCHA solving for newly-warmed browsers without selecting a proxy; use --captcha-solver=false to disable")
 	browserPoolsUpdateCmd.Flags().Bool("headless", false, "Enable headless mode")
 	browserPoolsUpdateCmd.Flags().Bool("kiosk", false, "Enable kiosk mode")
@@ -1005,7 +1009,7 @@ func init() {
 	browserPoolsUpdateCmd.Flags().Bool("clear-profile", false, "Remove the pool profile")
 	browserPoolsUpdateCmd.Flags().String("proxy-id", "", "ID of a proxy in the pool's project (mutually exclusive with --proxy-name, --proxy-mode, and --clear-proxy)")
 	browserPoolsUpdateCmd.Flags().String("proxy-name", "", "Name of exactly one active proxy in the pool's project (mutually exclusive with --proxy-id, --proxy-mode, and --clear-proxy)")
-	browserPoolsUpdateCmd.Flags().String("proxy-mode", "", "Egress mode instead of a selected proxy: 'direct' for no proxy, 'default' for KERNEL's default stealth proxy with CAPTCHA solving, direct otherwise; omit all proxy flags to leave unchanged")
+	browserPoolsUpdateCmd.Flags().String("proxy-mode", "", "Egress mode instead of a selected proxy: 'direct' for no proxy, 'default' for Kernel's default stealth proxy with CAPTCHA solving, direct otherwise; omit all proxy flags to leave unchanged")
 	browserPoolsUpdateCmd.Flags().Bool("clear-proxy", false, "Remove the previously selected proxy (mutually exclusive with --proxy-id, --proxy-name, and --proxy-mode)")
 	browserPoolsUpdateCmd.Flags().String("start-url", "", "Initial page to open for new browsers")
 	browserPoolsUpdateCmd.Flags().Bool("clear-start-url", false, "Clear the pool start URL")
@@ -1115,7 +1119,7 @@ func runBrowserPoolsCreate(cmd *cobra.Command, args []string) error {
 	in := BrowserPoolsCreateInput{
 		Name:                   name,
 		Size:                   size,
-		FillRate:               fillRate,
+		FillRate:               Int64Flag{Set: cmd.Flags().Changed("fill-rate"), Value: fillRate},
 		TimeoutSeconds:         timeout,
 		Stealth:                BoolFlag{Set: cmd.Flags().Changed("stealth"), Value: stealth},
 		CaptchaSolver:          BoolFlag{Set: cmd.Flags().Changed("captcha-solver"), Value: captchaSolver},

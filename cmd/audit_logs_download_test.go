@@ -109,12 +109,33 @@ func TestAuditLogsDownloadWritesAllChunks(t *testing.T) {
 		},
 	)
 
-	err := (AuditLogsCmd{auditLogs: service}).Download(context.Background(), auditLogsDownloadInput(outPath))
+	export := service.ExportChunkFunc
+	service.ExportChunkFunc = func(ctx context.Context, params kernel.AuditLogExportChunkParams, opts ...option.RequestOption) (*http.Response, error) {
+		assert.True(t, params.Limit.Valid())
+		assert.Equal(t, int64(1), params.Limit.Value)
+		return export(ctx, params, opts...)
+	}
+	in := auditLogsDownloadInput(outPath)
+	in.ChunkSize = Int64Flag{Set: true, Value: 1}
+	err := (AuditLogsCmd{auditLogs: service}).Download(context.Background(), in)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"", "next"}, *cursors)
 	assert.Equal(t, "{\"n\":1}\n{\"n\":2}\n", readAuditLogGzip(t, outPath))
 	_, err = os.Stat(outPath + ".partial")
 	assert.True(t, os.IsNotExist(err))
+}
+
+func TestAuditLogsDownloadChunkSizeValidation(t *testing.T) {
+	require.NotNil(t, auditLogsDownloadCmd.Flags().Lookup("chunk-size"))
+	in := auditLogsDownloadInput("")
+	params, err := buildAuditLogsDownloadParams(in)
+	require.NoError(t, err)
+	assert.False(t, params.Limit.Valid(), "use the API default when omitted")
+	for _, size := range []int64{-1, 0, 50001} {
+		in.ChunkSize = Int64Flag{Set: true, Value: size}
+		_, err := buildAuditLogsDownloadParams(in)
+		require.ErrorContains(t, err, "--chunk-size must be between 1 and 50000")
+	}
 }
 
 func TestAuditLogsDownloadExcludeMethodStacksWithDefaultGetExclusion(t *testing.T) {

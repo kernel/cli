@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -70,10 +71,16 @@ func (c ReportTypesCmd) List(ctx context.Context, in ReportTypesListInput) error
 		Limit:  kernel.Opt(int64(perPage + 1)),
 		Offset: kernel.Opt(int64((page - 1) * perPage)),
 	}
+	var response *http.Response
+	var opts []option.RequestOption
 	if in.Query != "" {
 		params.Query = kernel.String(in.Query)
+		// The API ranks each page separately. Asking for an extra item and
+		// dropping it could skip an item or repeat it on the next page.
+		params.Limit = kernel.Int(int64(perPage))
+		opts = append(opts, option.WithResponseInto(&response))
 	}
-	result, err := c.reportTypes.List(ctx, params)
+	result, err := c.reportTypes.List(ctx, params, opts...)
 	if err != nil {
 		return util.CleanedUpSdkError{Err: err}
 	}
@@ -82,7 +89,13 @@ func (c ReportTypesCmd) List(ctx context.Context, in ReportTypesListInput) error
 		items = result.Items
 	}
 	hasMore := len(items) > perPage
-	if hasMore {
+	if in.Query != "" {
+		paging, err := parseOffsetPagination(response, params.Offset.Value)
+		if err != nil {
+			return fmt.Errorf("invalid report type pagination metadata: %w", err)
+		}
+		hasMore = paging.HasMore
+	} else if hasMore {
 		items = items[:perPage]
 	}
 	if in.Output == "json" {
@@ -110,12 +123,9 @@ func (c ReportTypesCmd) List(ctx context.Context, in ReportTypesListInput) error
 	return nil
 }
 
-var reportTypeFilterEscapes = strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`, "`", "\\`")
-
-// quoteReportTypeFilter keeps the next-page hint copyable in a shell, even when
-// free-form query text contains quotes or shell substitutions.
+// quoteReportTypeFilter keeps free-form filters literal in a POSIX shell.
 func quoteReportTypeFilter(value string) string {
-	return `"` + reportTypeFilterEscapes.Replace(value) + `"`
+	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
 }
 
 func (c ReportTypesCmd) Get(ctx context.Context, in ReportTypesGetInput) error {

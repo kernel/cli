@@ -39,6 +39,7 @@ type BrowsersService interface {
 	New(ctx context.Context, body kernel.BrowserNewParams, opts ...option.RequestOption) (res *kernel.BrowserNewResponse, err error)
 	Update(ctx context.Context, idOrName string, body kernel.BrowserUpdateParams, opts ...option.RequestOption) (res *kernel.BrowserUpdateResponse, err error)
 	DeleteByID(ctx context.Context, idOrName string, opts ...option.RequestOption) (err error)
+	Curl(ctx context.Context, idOrName string, body kernel.BrowserCurlParams, opts ...option.RequestOption) (*kernel.BrowserCurlResponse, error)
 	HTTPClient(id string, opts ...option.RequestOption) (*http.Client, error)
 	LoadExtensions(ctx context.Context, idOrName string, body kernel.BrowserLoadExtensionsParams, opts ...option.RequestOption) (err error)
 	Repl(ctx context.Context, idOrName string, body kernel.BrowserReplParams, opts ...option.RequestOption) (res *kernel.BrowserReplResult, err error)
@@ -1621,6 +1622,9 @@ func (b BrowsersCmd) Update(ctx context.Context, in BrowsersUpdateInput) error {
 	if err != nil {
 		return util.CleanedUpSdkError{Err: err}
 	}
+	if in.CaptchaSolver.Set && browser.CaptchaSolver.JSON.Enabled.Valid() && browser.CaptchaSolver.Enabled != in.CaptchaSolver.Value {
+		return fmt.Errorf("browser update did not confirm the requested CAPTCHA solver state: requested enabled=%t, API reported enabled=%t", in.CaptchaSolver.Value, browser.CaptchaSolver.Enabled)
+	}
 
 	if in.Output == "json" {
 		return util.PrintPrettyJSON(browser)
@@ -1646,7 +1650,7 @@ func (b BrowsersCmd) Update(ctx context.Context, in BrowsersUpdateInput) error {
 	if hasProfileChange {
 		pterm.Info.Printf("Profile save changes: %t\n", browser.ProfileSaveChanges)
 	}
-	if in.CaptchaSolver.Set && browser.JSON.CaptchaSolver.Valid() {
+	if in.CaptchaSolver.Set && browser.CaptchaSolver.JSON.Enabled.Valid() {
 		pterm.Info.Printf("CAPTCHA Solver: %t\n", browser.CaptchaSolver.Enabled)
 	}
 	if hasStartURLChange {
@@ -3290,8 +3294,13 @@ var browsersCmd = &cobra.Command{
 
 var browsersListCmd = &cobra.Command{
 	Use:   "list",
-	Short: "List running browsers",
-	RunE:  runBrowsersList,
+	Short: "List browser sessions",
+	Long: `List browser sessions. By default, only active sessions are listed.
+
+With --status=deleted or --status=all, --query and --tag only match sessions
+created in the last 24 hours, including active sessions with --status=all.
+Use --status=active to search all active sessions.`,
+	RunE: runBrowsersList,
 }
 
 var browsersCreateCmd = &cobra.Command{
@@ -3836,7 +3845,12 @@ unrestricted code execution inside the browser VM and is not sandboxed.`,
 		Long: `Execute HTTP requests through Chrome's network stack, inheriting the
 browser's TLS fingerprint, cookies, proxy configuration, and headers.
 Works like curl but requests go through the browser session. Redirects are
-followed automatically by Chromium.`,
+followed automatically by Chromium.
+
+By default, the response body is streamed as raw bytes. Pass
+--response-encoding=utf8 or --response-encoding=base64 to request an encoded
+body from the API. This mode accepts one value per request header and a
+--max-time of 1 to 60 seconds.`,
 		Args: cobra.ExactArgs(2),
 		RunE: runBrowsersCurl,
 	}
@@ -3845,6 +3859,7 @@ followed automatically by Chromium.`,
 	curlCmd.Flags().StringP("data", "d", "", "Request body")
 	curlCmd.Flags().String("data-file", "", "Read request body from file")
 	curlCmd.Flags().Float64("max-time", 30, "Maximum time allowed for the request in seconds")
+	curlCmd.Flags().String("response-encoding", "", "Response body encoding: utf8 or base64 (default: raw bytes)")
 	curlCmd.Flags().StringP("output", "o", "", "Write response body to file")
 	curlCmd.Flags().BoolP("head", "I", false, "Fetch headers only")
 	curlCmd.Flags().BoolP("include", "i", false, "Include response headers in output")
@@ -4826,20 +4841,21 @@ func runBrowsersComputerWriteClipboard(cmd *cobra.Command, args []string) error 
 // Curl
 
 type BrowsersCurlInput struct {
-	Identifier string
-	URL        string
-	Method     string
-	Headers    []string
-	Data       string
-	DataFile   string
-	MaxTime    time.Duration
-	OutputFile string
-	Head       bool
-	Include    bool
-	DumpHeader string
-	WriteOut   string
-	Fail       bool
-	Silent     bool
+	Identifier       string
+	URL              string
+	Method           string
+	Headers          []string
+	Data             string
+	DataFile         string
+	MaxTime          time.Duration
+	ResponseEncoding string
+	OutputFile       string
+	Head             bool
+	Include          bool
+	DumpHeader       string
+	WriteOut         string
+	Fail             bool
+	Silent           bool
 }
 
 // silentExitError gives a nonzero exit status for a failure whose result has
@@ -4966,42 +4982,24 @@ func (b BrowsersCmd) Curl(ctx context.Context, in BrowsersCurlInput) error {
 	}
 	include := in.Include || in.Head
 
-	var bodyReader io.Reader
-	if body != "" {
-		bodyReader = strings.NewReader(body)
-	}
-
-	// Seed the SDK's browser route cache before constructing the raw curl client.
-	if _, err := b.browsers.Get(ctx, in.Identifier, kernel.BrowserGetParams{}); err != nil {
-		return curlError(in, util.CleanedUpSdkError{Err: err})
-	}
-
-	httpClient, err := b.browsers.HTTPClient(in.Identifier)
-	if err != nil {
-		return curlError(in, util.CleanedUpSdkError{Err: err})
-	}
-	if in.MaxTime > 0 {
-		httpClient.Timeout = in.MaxTime
-	}
-
-	req, err := http.NewRequestWithContext(ctx, method, in.URL, bodyReader)
-	if err != nil {
-		return curlError(in, fmt.Errorf("creating request: %w", err))
-	}
-	headers := parseCurlHeaders(in.Headers)
-	for key, values := range headers {
-		for _, value := range values {
-			req.Header.Add(key, value)
+	var resp *http.Response
+	var start time.Time
+	if in.ResponseEncoding != "" {
+		start = time.Now()
+		resp, err = b.encodedCurl(ctx, in, method, body)
+		if err != nil {
+			return curlError(in, err)
 		}
-	}
-	if body != "" && !hasCurlHeader(headers, "Content-Type") {
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	}
-
-	start := time.Now()
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return curlError(in, fmt.Errorf("request failed: %w", err))
+	} else {
+		client, req, err := b.rawCurlRequest(ctx, in, method, body)
+		if err != nil {
+			return curlError(in, err)
+		}
+		start = time.Now()
+		resp, err = client.Do(req)
+		if err != nil {
+			return curlError(in, fmt.Errorf("request failed: %w", err))
+		}
 	}
 	defer resp.Body.Close()
 
@@ -5061,8 +5059,96 @@ func (b BrowsersCmd) Curl(ctx context.Context, in BrowsersCurlInput) error {
 	return nil
 }
 
+func (b BrowsersCmd) rawCurlRequest(ctx context.Context, in BrowsersCurlInput, method, body string) (*http.Client, *http.Request, error) {
+	// Seed the SDK's browser route cache before constructing the raw curl client.
+	if _, err := b.browsers.Get(ctx, in.Identifier, kernel.BrowserGetParams{}); err != nil {
+		return nil, nil, util.CleanedUpSdkError{Err: err}
+	}
+	client, err := b.browsers.HTTPClient(in.Identifier)
+	if err != nil {
+		return nil, nil, util.CleanedUpSdkError{Err: err}
+	}
+	if in.MaxTime > 0 {
+		client.Timeout = in.MaxTime
+	}
+
+	var bodyReader io.Reader
+	if body != "" {
+		bodyReader = strings.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, in.URL, bodyReader)
+	if err != nil {
+		return nil, nil, fmt.Errorf("creating request: %w", err)
+	}
+	for key, values := range parseCurlHeaders(in.Headers) {
+		for _, value := range values {
+			req.Header.Add(key, value)
+		}
+	}
+	if body != "" && !hasCurlHeader(req.Header, "Content-Type") {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	return client, req, nil
+}
+
+func (b BrowsersCmd) encodedCurl(ctx context.Context, in BrowsersCurlInput, method, body string) (*http.Response, error) {
+	encoding := kernel.BrowserCurlParamsResponseEncoding(in.ResponseEncoding)
+	switch encoding {
+	case kernel.BrowserCurlParamsResponseEncodingUtf8, kernel.BrowserCurlParamsResponseEncodingBase64:
+	default:
+		return nil, fmt.Errorf("--response-encoding must be utf8 or base64")
+	}
+	params := kernel.BrowserCurlParams{
+		URL:              in.URL,
+		Method:           kernel.BrowserCurlParamsMethod(method),
+		ResponseEncoding: encoding,
+		Headers:          make(map[string]string),
+	}
+	if in.MaxTime != 0 {
+		if in.MaxTime < time.Second || in.MaxTime > time.Minute {
+			return nil, fmt.Errorf("--max-time must be between 1 and 60 seconds with --response-encoding")
+		}
+		params.TimeoutMs = kernel.Int(in.MaxTime.Milliseconds())
+	}
+	headers := parseCurlHeaders(in.Headers)
+	for key, values := range headers {
+		if len(values) != 1 {
+			return nil, fmt.Errorf("--response-encoding only supports one value per request header")
+		}
+		params.Headers[key] = values[0]
+	}
+	if body != "" {
+		params.Body = kernel.String(body)
+		if !hasCurlHeader(headers, "Content-Type") {
+			params.Headers["Content-Type"] = "application/x-www-form-urlencoded"
+		}
+	}
+
+	res, err := b.browsers.Curl(ctx, in.Identifier, params, option.WithMaxRetries(0))
+	if err != nil {
+		return nil, util.CleanedUpSdkError{Err: err}
+	}
+	if res == nil || res.Status < 100 || res.Status > 999 {
+		return nil, fmt.Errorf("invalid encoded browser response: missing target HTTP status")
+	}
+	// The API does not report the target's HTTP protocol version.
+	status := strconv.FormatInt(res.Status, 10)
+	if reason := http.StatusText(int(res.Status)); reason != "" {
+		status += " " + reason
+	}
+	return &http.Response{
+		Status:     status,
+		StatusCode: int(res.Status),
+		Header:     http.Header(res.Headers),
+		Body:       io.NopCloser(strings.NewReader(res.Body)),
+	}, nil
+}
+
 func writeCurlResponseHeaders(w io.Writer, resp *http.Response) {
-	fmt.Fprintf(w, "%s %s\r\n", resp.Proto, resp.Status)
+	if resp.Proto != "" {
+		fmt.Fprint(w, resp.Proto+" ")
+	}
+	fmt.Fprint(w, resp.Status+"\r\n")
 	for key, vals := range resp.Header {
 		for _, value := range vals {
 			fmt.Fprintf(w, "%s: %s\r\n", key, value)
@@ -5080,6 +5166,7 @@ func runBrowsersCurl(cmd *cobra.Command, args []string) error {
 	data, _ := cmd.Flags().GetString("data")
 	dataFile, _ := cmd.Flags().GetString("data-file")
 	maxTime, _ := cmd.Flags().GetFloat64("max-time")
+	responseEncoding, _ := cmd.Flags().GetString("response-encoding")
 	outputFile, _ := cmd.Flags().GetString("output")
 	head, _ := cmd.Flags().GetBool("head")
 	include, _ := cmd.Flags().GetBool("include")
@@ -5090,20 +5177,21 @@ func runBrowsersCurl(cmd *cobra.Command, args []string) error {
 
 	b := BrowsersCmd{browsers: &svc}
 	return b.Curl(cmd.Context(), BrowsersCurlInput{
-		Identifier: args[0],
-		URL:        args[1],
-		Method:     method,
-		Headers:    headers,
-		Data:       data,
-		DataFile:   dataFile,
-		MaxTime:    time.Duration(maxTime * float64(time.Second)),
-		OutputFile: outputFile,
-		Head:       head,
-		Include:    include,
-		DumpHeader: dumpHeader,
-		WriteOut:   writeOut,
-		Fail:       fail,
-		Silent:     silent,
+		Identifier:       args[0],
+		URL:              args[1],
+		Method:           method,
+		Headers:          headers,
+		Data:             data,
+		DataFile:         dataFile,
+		MaxTime:          time.Duration(maxTime * float64(time.Second)),
+		ResponseEncoding: responseEncoding,
+		OutputFile:       outputFile,
+		Head:             head,
+		Include:          include,
+		DumpHeader:       dumpHeader,
+		WriteOut:         writeOut,
+		Fail:             fail,
+		Silent:           silent,
 	})
 }
 

@@ -181,6 +181,9 @@ func vaultItemSite(item kernel.VaultItemUnion) string {
 		return ""
 	}
 	if item.Spec.Provider != "1password" {
+		if item.Spec.Domain != "" {
+			return item.Spec.Domain
+		}
 		return item.Spec.Description
 	}
 	websites := make([]string, 0, len(item.Spec.Requests.Entries))

@@ -645,8 +645,8 @@ var workloadIdentityFederationRulesCreateCmd = &cobra.Command{
 	Use:   "create --name <name> --issuer-id <id> --match-type <type> --expected-audience <audience> --service-account-id <id> --project-id <id> --policy <json> --token-audience <audience>",
 	Short: "Create a workload identity federation rule",
 	Long: "Create a disabled-by-default rule that maps incoming issuer claims to a service account. Organization credential administrator access is required; " +
-		"no external namespace-ownership or staff approval is required. All configured match conditions are ANDed. The policy uses scoped API-key policy syntax, " +
-		"but API-key administration actions are not allowed. Every action and resource not listed is denied.",
+		"no external namespace-ownership or staff approval is required. All configured match conditions are ANDed. Use exact action names in --policy; action wildcards " +
+		"and API-key administration actions are not allowed. Every action and resource not listed is denied.",
 	Args: cobra.NoArgs,
 	RunE: runWorkloadIdentityFederationRulesCreate,
 }
@@ -655,7 +655,7 @@ var workloadIdentityFederationRulesUpdateCmd = &cobra.Command{
 	Use:   "update <id> --expected-version <version>",
 	Short: "Update a workload identity federation rule",
 	Long: "Update a rule using optimistic concurrency. Match and authorization are replaced as whole objects: when changing any match field, pass --match-type and every match condition to retain; " +
-		"when changing authorization, pass --project-id, --policy, and --token-audience together.",
+		"when changing authorization, pass --project-id, --policy, and --token-audience together. Use exact action names in --policy, not action wildcards.",
 	Args: cobra.ExactArgs(1),
 	RunE: runWorkloadIdentityFederationRulesUpdate,
 }

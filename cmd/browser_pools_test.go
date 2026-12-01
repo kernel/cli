@@ -235,6 +235,32 @@ func TestBrowserPoolsCreateAndUpdate_CaptchaSolver(t *testing.T) {
 	require.ErrorContains(t, err, "--stealth=true")
 }
 
+func TestBrowserPoolsCreate_FillRate(t *testing.T) {
+	setupStdoutCapture(t)
+
+	var captured kernel.BrowserPoolNewParams
+	calls := 0
+	c := BrowserPoolsCmd{client: &FakeBrowserPoolsService{
+		NewFunc: func(_ context.Context, params kernel.BrowserPoolNewParams, _ ...option.RequestOption) (*kernel.BrowserPool, error) {
+			calls++
+			captured = params
+			return &kernel.BrowserPool{ID: "pool-1"}, nil
+		},
+	}}
+	require.NoError(t, c.Create(context.Background(), BrowserPoolsCreateInput{Size: 1}))
+	assert.False(t, captured.FillRatePerMinute.Valid(), "omit the field to use the API default")
+
+	in := BrowserPoolsCreateInput{Size: 1, FillRate: Int64Flag{Set: true}}
+	require.NoError(t, c.Create(context.Background(), in))
+	encoded, err := json.Marshal(captured)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"size":1,"fill_rate_per_minute":0}`, string(encoded))
+
+	in.FillRate.Value = -1
+	require.ErrorContains(t, c.Create(context.Background(), in), "--fill-rate must be zero or greater")
+	assert.Equal(t, 2, calls, "invalid fill rates must not reach the API")
+}
+
 func TestBrowserPoolsCreateAndUpdate_Proxy(t *testing.T) {
 	setupStdoutCapture(t)
 
