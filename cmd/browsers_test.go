@@ -3132,13 +3132,15 @@ func TestBrowsersUpdateCommand_CaptchaSolver(t *testing.T) {
 	require.NotNil(t, flag)
 	assert.Equal(t, "true", flag.NoOptDefVal)
 
+	const mismatchWarning = "requested enabled=false, but the browser reports enabled=true"
 	for _, tt := range []struct {
 		name, body, response string
 		args                 []string
 	}{
 		{"enabled", `{"captcha_solver_enabled":true}`, `{"session_id":"sess-1","captcha_solver":{"enabled":true}}`, []string{"--captcha-solver"}},
 		{"disabled", `{"captcha_solver_enabled":false}`, `{"session_id":"sess-1","captcha_solver":{"enabled":false}}`, []string{"--captcha-solver=false"}},
-		{"not confirmed", `{"captcha_solver_enabled":false}`, `{"session_id":"sess-1","captcha_solver":{"enabled":true}}`, []string{"--captcha-solver=false"}},
+		{"not confirmed", `{"name":"new-name","captcha_solver_enabled":false}`, `{"session_id":"sess-1","name":"new-name","captcha_solver":{"enabled":true}}`, []string{"--captcha-solver=false", "--name", "new-name"}},
+		{"not confirmed json", `{"captcha_solver_enabled":false}`, `{"session_id":"sess-1","captcha_solver":{"enabled":true}}`, []string{"--captcha-solver=false", "-o", "json"}},
 		{"omitted", `{"name":"new-name"}`, `{"session_id":"sess-1","name":"new-name"}`, []string{"--name", "new-name"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -3158,21 +3160,37 @@ func TestBrowsersUpdateCommand_CaptchaSolver(t *testing.T) {
 			cmd.SetContext(context.WithValue(context.Background(), util.KernelClientKey, client))
 			cmd.Flags().Bool("captcha-solver", false, "")
 			cmd.Flags().String("name", "", "")
+			addJSONOutputFlag(cmd)
 			require.NoError(t, cmd.ParseFlags(tt.args))
-			err := runBrowsersUpdate(cmd, []string{"sess-1"})
-			if tt.name == "not confirmed" {
-				require.ErrorContains(t, err, "requested enabled=false, API reported enabled=true")
-				assert.NotContains(t, buf.String(), "Updated browser")
-				return
-			}
+
+			var err error
+			var stderr string
+			stdout := captureStdout(t, func() {
+				stderr = captureStderr(t, func() { err = runBrowsersUpdate(cmd, []string{"sess-1"}) })
+			})
 			require.NoError(t, err)
 			switch tt.name {
 			case "enabled":
 				assert.Contains(t, buf.String(), "CAPTCHA Solver: true")
+				assert.Empty(t, stderr)
 			case "disabled":
 				assert.Contains(t, buf.String(), "CAPTCHA Solver: false")
+				assert.Empty(t, stderr)
+			case "not confirmed":
+				// The applied result is still printed, and the mismatch is a warning on stderr.
+				assert.Contains(t, buf.String(), "Updated browser sess-1")
+				assert.Contains(t, buf.String(), "Name: new-name")
+				assert.Contains(t, buf.String(), "CAPTCHA Solver: true")
+				assert.NotContains(t, buf.String(), mismatchWarning)
+				assert.Contains(t, stderr, mismatchWarning)
+			case "not confirmed json":
+				var got map[string]any
+				require.NoError(t, json.Unmarshal([]byte(stdout), &got), "stdout must be valid JSON: %q", stdout)
+				assert.Equal(t, map[string]any{"enabled": true}, got["captcha_solver"])
+				assert.Contains(t, stderr, mismatchWarning)
 			default:
 				assert.NotContains(t, buf.String(), "CAPTCHA Solver:")
+				assert.Empty(t, stderr)
 			}
 		})
 	}

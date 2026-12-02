@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"testing"
 	"time"
 
 	"github.com/kernel/kernel-go-sdk"
 	"github.com/kernel/kernel-go-sdk/option"
 	"github.com/kernel/kernel-go-sdk/packages/pagination"
+	"github.com/pterm/pterm"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -313,6 +315,25 @@ func TestBrowserPoolsGet_ShowsResolvedProxyOrLegacyID(t *testing.T) {
 			}}
 			require.NoError(t, (BrowserPoolsCmd{client: client}).Get(context.Background(), BrowserPoolsGetInput{IDOrName: "pool-1"}))
 			assert.Contains(t, outBuf.String(), tt.want)
+		})
+	}
+}
+
+func TestBrowserPoolsGet_ShowsFillRate(t *testing.T) {
+	for _, tt := range []struct{ name, config, want string }{
+		{"zero", `{"fill_rate_per_minute":0}`, "0%"},
+		{"set", `{"fill_rate_per_minute":25}`, "25%"},
+		{"absent", `{}`, "-"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			setupStdoutCapture(t)
+			client := &FakeBrowserPoolsService{GetFunc: func(_ context.Context, _ string, _ ...option.RequestOption) (*kernel.BrowserPool, error) {
+				var pool kernel.BrowserPool
+				err := json.Unmarshal([]byte(`{"browser_pool_config":`+tt.config+`}`), &pool)
+				return &pool, err
+			}}
+			require.NoError(t, (BrowserPoolsCmd{client: client}).Get(context.Background(), BrowserPoolsGetInput{IDOrName: "pool-1"}))
+			assert.Regexp(t, `Fill Rate\s+\|\s+`+regexp.QuoteMeta(tt.want)+`\s`, pterm.RemoveColorFromString(outBuf.String()))
 		})
 	}
 }

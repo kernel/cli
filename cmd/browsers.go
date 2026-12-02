@@ -1622,8 +1622,10 @@ func (b BrowsersCmd) Update(ctx context.Context, in BrowsersUpdateInput) error {
 	if err != nil {
 		return util.CleanedUpSdkError{Err: err}
 	}
+	// The rest of the update was applied, so print the result and report the
+	// mismatch on stderr where it can't corrupt -o json output.
 	if in.CaptchaSolver.Set && browser.CaptchaSolver.JSON.Enabled.Valid() && browser.CaptchaSolver.Enabled != in.CaptchaSolver.Value {
-		return fmt.Errorf("browser update did not confirm the requested CAPTCHA solver state: requested enabled=%t, API reported enabled=%t", in.CaptchaSolver.Value, browser.CaptchaSolver.Enabled)
+		defer pterm.Warning.WithWriter(os.Stderr).Printfln("The API did not apply the requested CAPTCHA solver state: requested enabled=%t, but the browser reports enabled=%t. Check it with 'kernel browsers get %s'.", in.CaptchaSolver.Value, browser.CaptchaSolver.Enabled, browser.SessionID)
 	}
 
 	if in.Output == "json" {

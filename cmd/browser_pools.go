@@ -365,7 +365,7 @@ func (c BrowserPoolsCmd) Get(ctx context.Context, in BrowserPoolsGetInput) error
 		{"Size", fmt.Sprintf("%d", cfg.Size)},
 		{"Available", fmt.Sprintf("%d", pool.AvailableCount)},
 		{"Acquired", fmt.Sprintf("%d", pool.AcquiredCount)},
-		{"Fill Rate", formatFillRate(cfg.FillRatePerMinute)},
+		{"Fill Rate", formatFillRate(cfg.FillRatePerMinute, cfg.JSON.FillRatePerMinute.Valid())},
 		{"Timeout", fmt.Sprintf("%d seconds", cfg.TimeoutSeconds)},
 		{"Headless", fmt.Sprintf("%t", cfg.Headless)},
 		{"Stealth (deprecated)", fmt.Sprintf("%t", cfg.Stealth)},
@@ -1369,11 +1369,13 @@ func buildViewportParam(viewport string) (*kernel.BrowserViewportParam, error) {
 	return &vp, nil
 }
 
-func formatFillRate(rate int64) string {
-	if rate > 0 {
-		return fmt.Sprintf("%d%%", rate)
+// formatFillRate shows 0 as 0% because a pool with fill rate 0 never refills;
+// only a missing value is shown as "-".
+func formatFillRate(rate int64, present bool) string {
+	if !present {
+		return "-"
 	}
-	return "-"
+	return fmt.Sprintf("%d%%", rate)
 }
 
 func formatProfile(profile kernel.BrowserPoolBrowserPoolConfigProfile) string {

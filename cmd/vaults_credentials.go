@@ -97,39 +97,39 @@ and retrying the revoke in the background until 1Password confirms it; link the 
 before using its credentials.`
 
 const vaultOnePasswordFillOutcomeHelp = `1Password fill results:
-- fill_submitted means the extension reported submission, not sign-in. Inspect the page.
-- fill_failed means 1Password reported a failure. The form may already have been filled
-  or submitted when the error is fillFailed. Inspect the page before filling again.
+- fill_submitted means the extension reported submission, not sign-in. inspect the page.
+- fill_failed means 1Password reported a failure. the form may already have been filled
+  or submitted when the error is fillFailed. inspect the page before filling again.
 - fill_unknown means the form may have been filled or submitted without a conclusive
-  result. Inspect the page. Never retry a fill automatically.
+  result. inspect the page. never retry a fill automatically.
 
 error_code is the extension's identifier, not a raw error, secret, or page content.
-It is included for fill_failed and when the extension reports a code for fill_unknown.
-New extension codes are returned unchanged with fill_unknown. For known codes:
+it is included for fill_failed and when the extension reports a code for fill_unknown.
+new extension codes are returned unchanged with fill_unknown. for known codes:
 - autosubmitFailed: after 10 seconds with no new page or removed fields, 1Password
-  cleared the fields it filled. Sign-in may still have worked if the site didn't ask
-  for a stored one-time password. Approval is still valid: do not request it again.
-  Continue if signed in or at a verification step. If the form is still showing, ask
+  cleared the fields it filled. sign-in may still have worked if the site didn't ask
+  for a stored one-time password. approval is still valid: do not request it again.
+  continue if signed in or at a verification step. if the form is still showing, ask
   the user or use another sign-in method rather than filling again.
 - internal: the error may have happened after filling; check the page.
 - noActiveGrant or credentialNotFound: approval expired or was revoked, or the login
-  was deleted or moved. The item goes back to pending_authorization and loses its
-  approval. Use kernel vaults items invoke <vault> <key> 1pw_create_access_request.
+  was deleted or moved. the item goes back to pending_authorization and loses its
+  approval. use kernel vaults items invoke <vault> <key> 1pw_create_access_request.
 - websiteMismatch: navigate to the login page before filling again.
-- rateLimitExceeded: wait at least a minute. For serviceUnavailable or networkError,
+- rateLimitExceeded: wait at least a minute. for serviceUnavailable or networkError,
   wait and back off before filling again.
 - extensionUnavailable: use kernel browsers create --vault <vault> to start a new
   browser with the vault attached, then fill there.
 - invalidToken: for a linked account, KERNEL already refreshed the token and tried
-  again if it could. If refresh failed, the account reports reconnect_required; use
+  again if it could. if refresh failed, the account reports reconnect_required; use
   kernel vaults credentials connect <vault> <account-key> --provider 1password.
-  For a stored token, use kernel vaults items invoke <vault> <key>
+  for a stored token, use kernel vaults items invoke <vault> <key>
   1pw_update_access_token --spec-file <path|-> to replace the token before filling again.
-- integrationKeyInvalid: the 1Password connection was removed or is out of date. Run
+- integrationKeyInvalid: the 1Password connection was removed or is out of date. run
   kernel vaults items invoke <vault> <account-key> 1pw_disconnect, then run
   kernel vaults credentials connect <vault> <account-key> --provider 1password.
 - insufficientScope, permissionDenied, or featureEntitlementMissing: the account or
-  plan doesn't allow the fill. Tell the user; retrying won't help.`
+  plan doesn't allow the fill. tell the user; retrying won't help.`
 
 const vaultOnePasswordStoredTokenHelp = `stored-token 1Password credentials (developer integrations only, separate from the
 flow above): a developer who already holds a 1Password broker access token and its
