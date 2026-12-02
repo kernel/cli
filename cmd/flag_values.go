@@ -20,3 +20,8 @@ type Int64Flag struct {
 	Set   bool
 	Value int64
 }
+
+func readInt64Flag(flags *pflag.FlagSet, name string) Int64Flag {
+	value, _ := flags.GetInt64(name)
+	return Int64Flag{Set: flags.Changed(name), Value: value}
+}

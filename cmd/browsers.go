@@ -263,6 +263,23 @@ func parseBrowserPlatformOS(os string) (kernel.BrowserOs, error) {
 	}
 }
 
+func buildBrowserBandwidthParam(download, upload Int64Flag) (kernel.BrowserBandwidthParam, error) {
+	var bandwidth kernel.BrowserBandwidthParam
+	if download.Set {
+		if download.Value < 1 || download.Value > 300 {
+			return bandwidth, fmt.Errorf("invalid --bandwidth-download-mbps value: %d (must be between 1 and 300)", download.Value)
+		}
+		bandwidth.DownloadMbps = kernel.Int(download.Value)
+	}
+	if upload.Set {
+		if upload.Value < 1 || upload.Value > 300 {
+			return bandwidth, fmt.Errorf("invalid --bandwidth-upload-mbps value: %d (must be between 1 and 300)", upload.Value)
+		}
+		bandwidth.UploadMbps = kernel.Int(upload.Value)
+	}
+	return bandwidth, nil
+}
+
 // maxPrivateHosts mirrors the API's cap on network.private_hosts entries.
 const maxPrivateHosts = 32
 
@@ -581,6 +598,8 @@ type BrowsersCreateInput struct {
 	AllowedHosts         []string
 	AllowedHostsProvided bool
 	ProxyRoutes          []string
+	DownloadMbps         Int64Flag
+	UploadMbps           Int64Flag
 	StartURL             string
 	StartReplay          BoolFlag
 	Timezone             string
@@ -667,6 +686,8 @@ type BrowsersUpdateInput struct {
 	ClearAllowedHosts         bool
 	ExpectedAllowlistRevision string
 	MutationID                string
+	DownloadMbps              Int64Flag
+	UploadMbps                Int64Flag
 	Output                    string
 }
 
@@ -850,7 +871,11 @@ func (b BrowsersCmd) Create(ctx context.Context, in BrowsersCreateInput) error {
 	if err != nil {
 		return err
 	}
-	params := kernel.BrowserNewParams{Vaults: vaults}
+	bandwidth, err := buildBrowserBandwidthParam(in.DownloadMbps, in.UploadMbps)
+	if err != nil {
+		return err
+	}
+	params := kernel.BrowserNewParams{Vaults: vaults, Bandwidth: bandwidth}
 	if in.TimeoutSeconds > 0 {
 		params.TimeoutSeconds = kernel.Opt(int64(in.TimeoutSeconds))
 	}
@@ -1508,12 +1533,18 @@ func (b BrowsersCmd) Update(ctx context.Context, in BrowsersUpdateInput) error {
 		return fmt.Errorf("--force requires --viewport")
 	}
 
+	bandwidth, err := buildBrowserBandwidthParam(in.DownloadMbps, in.UploadMbps)
+	if err != nil {
+		return err
+	}
+	hasBandwidthChange := in.DownloadMbps.Set || in.UploadMbps.Set
+
 	// Validate that at least one update option is provided
-	if !hasProxyChange && !in.CaptchaSolver.Set && !hasProfileChange && !hasViewportChange && in.Telemetry == "" && in.TelemetryCdpExclude == "" && !hasNameChange && !hasTagsChange && !hasStartURLChange && !hasLocationChange && !hasAllowedHostsChange {
-		return fmt.Errorf("must specify at least one of: --proxy-id, --proxy-name, --proxy-mode, --clear-proxy, --disable-default-proxy, --captcha-solver, --profile-id, --profile-name, --viewport, --telemetry, --telemetry-cdp-exclude, --name, --clear-name, --tag, --clear-tags, --start-url, --timezone, --clear-timezone, --locale, --clear-locale, --allowed-host, or --clear-allowed-hosts")
+	if !hasProxyChange && !in.CaptchaSolver.Set && !hasProfileChange && !hasViewportChange && in.Telemetry == "" && in.TelemetryCdpExclude == "" && !hasNameChange && !hasTagsChange && !hasStartURLChange && !hasLocationChange && !hasAllowedHostsChange && !hasBandwidthChange {
+		return fmt.Errorf("must specify at least one of: --proxy-id, --proxy-name, --proxy-mode, --clear-proxy, --disable-default-proxy, --captcha-solver, --profile-id, --profile-name, --viewport, --telemetry, --telemetry-cdp-exclude, --name, --clear-name, --tag, --clear-tags, --start-url, --timezone, --clear-timezone, --locale, --clear-locale, --allowed-host, --clear-allowed-hosts, --bandwidth-download-mbps, or --bandwidth-upload-mbps")
 	}
 
-	params := kernel.BrowserUpdateParams{}
+	params := kernel.BrowserUpdateParams{Bandwidth: bandwidth}
 	if in.CaptchaSolver.Set {
 		params.CaptchaSolverEnabled = kernel.Bool(in.CaptchaSolver.Value)
 	}
@@ -3336,12 +3367,18 @@ var browsersCreateCmd = &cobra.Command{
 
 The host platform defaults to Linux. --platform-os controls the operating system
 that runs the browser, while --fingerprint-os only changes what a Linux browser
-reports to websites. macOS browsers are headful and run only in us-east. Requests
-can return 503 platform_unavailable when no macOS capacity is configured.
-On macOS, --headless=true, --memory, --gpu, --video-memory, --profile-id,
---profile-name, --fingerprint-os, and a region other than us-east return
-400 unsupported_configuration and list the offending fields. --locale and
---timezone overrides do not change placement.
+reports to websites. macOS browsers are headful and run only in us-east.
+Creation can fail with platform_unavailable when no macOS capacity is configured.
+On macOS, the command reports unsupported_configuration and lists the offending
+options if you set --headless=true, --memory, --gpu, --video-memory, --profile-id,
+--profile-name, --fingerprint-os, --bandwidth-download-mbps, --bandwidth-upload-mbps,
+or a region other than us-east.
+--locale and --timezone overrides do not change placement.
+
+Use --bandwidth-download-mbps or --bandwidth-upload-mbps to lower either network
+bandwidth limit from its default of 300 Mbps. Change the limits later with
+'kernel browsers update'. These flags can't be used with --pool-id or --pool-name.
+The limits don't appear in browser command output.
 
 ` + browserProfileStorageLoadHelp,
 	RunE: runBrowsersCreate,
@@ -3443,7 +3480,7 @@ var browsersUpdateCmd = &cobra.Command{
 Supported operations:
   - Select a proxy by ID or name (--proxy-id or --proxy-name)
   - Change proxy egress mode (--proxy-mode=direct or --proxy-mode=default)
-  - Enable or disable automatic CAPTCHA solving in a stealth browser (--captcha-solver or --captcha-solver=false)
+  - Enable or disable automatic CAPTCHA solving (--captcha-solver or --captcha-solver=false)
   - Load a profile into a session that doesn't have one (--profile-id or --profile-name)
   - Change viewport dimensions (--viewport)
   - Force viewport resize during active live view or recording (--force with --viewport)
@@ -3451,11 +3488,15 @@ Supported operations:
   - Replace or clear the session tags (--tag or --clear-tags)
   - Navigate the session to a URL (--start-url)
   - Set or clear the session timezone and locale (--timezone, --locale, --clear-timezone, --clear-locale)
+  - Change network bandwidth limits (--bandwidth-download-mbps or --bandwidth-upload-mbps)
   - Replace or remove the egress allowlist (--allowed-host or --clear-allowed-hosts)
 
 Notes:
   - --captcha-solver applies immediately without restarting the browser or interrupting the current page.
-    Omit it to leave the solver unchanged.
+    It is available on browsers created with the solver and on macOS browsers. Omit the flag to leave
+    the solver unchanged.
+  - Bandwidth limits can't be changed on macOS or pooled browsers. If the browser can't apply a change
+    right now, retry later. The limits don't appear in browser command output.
   - Profiles can only be loaded into sessions that don't already have a profile.
   - --start-url navigation is best-effort: the update succeeds even if the page fails to load.
   - --start-url combined with --profile-id/--profile-name overrides the profile's restored tabs.
@@ -3534,7 +3575,9 @@ func init() {
 	browsersUpdateCmd.Flags().String("proxy-mode", "", "Proxy egress mode instead of a selected proxy: 'direct' for no proxy, or 'default' for Kernel's default stealth proxy when CAPTCHA solving is enabled and direct egress otherwise")
 	browsersUpdateCmd.Flags().Bool("clear-proxy", false, "Drop the selected proxy and restore default egress (same as --proxy-mode=default): Kernel's default stealth proxy with CAPTCHA solving, direct otherwise")
 	browsersUpdateCmd.Flags().Bool("disable-default-proxy", false, "Connect directly instead of through the default stealth proxy (same as --proxy-mode=direct); CAPTCHA solving remains enabled; use --disable-default-proxy=false to restore default egress")
-	browsersUpdateCmd.Flags().Bool("captcha-solver", false, "Enable or disable the CAPTCHA solver immediately (stealth browsers only); use --captcha-solver=false to disable, or omit to leave unchanged")
+	browsersUpdateCmd.Flags().Bool("captcha-solver", false, "Enable or disable the CAPTCHA solver immediately (browsers created with the solver or macOS browsers only); use --captcha-solver=false to disable, or omit to leave unchanged")
+	browsersUpdateCmd.Flags().Int64("bandwidth-download-mbps", 0, "Download limit (internet to browser) in Mbps (1-300); omit to leave unchanged or set to 300 to restore the default")
+	browsersUpdateCmd.Flags().Int64("bandwidth-upload-mbps", 0, "Upload limit (browser to internet) in Mbps (1-300); omit to leave unchanged or set to 300 to restore the default")
 	browsersUpdateCmd.Flags().String("profile-id", "", "Profile ID to load into the browser session (mutually exclusive with --profile-name)")
 	browsersUpdateCmd.Flags().String("profile-name", "", "Profile name to load into the browser session (mutually exclusive with --profile-id)")
 	browsersUpdateCmd.Flags().Bool("save-changes", false, "If set, save changes back to the profile when the session ends")
@@ -3849,7 +3892,9 @@ unrestricted code execution inside the browser VM and is not sandboxed.`,
 	browsersCreateCmd.Flags().String("memory", "", "Memory for a non-GPU browser session. Headless: '1GiB' (default), '2GiB' or '4GiB'. Headful: '8GiB' (default) or '16GiB'")
 	browsersCreateCmd.Flags().String("video-memory", "", "Video memory (VRAM) for a GPU browser session (requires --gpu): '3GiB' (default, 4 vCPU/6GiB memory) or '6GiB' (8 vCPU/12GiB memory)")
 	browsersCreateCmd.Flags().String("fingerprint-os", "", "Closed beta browser fingerprint OS override: linux or macos. Contact Kernel to enable; requires --captcha-solver=true, --headless=false, --gpu=false, and default memory")
-	browsersCreateCmd.Flags().String("platform-os", "", "Browser host operating system: linux (default) or macos (headful, us-east only, subject to capacity); see command help for restrictions")
+	browsersCreateCmd.Flags().String("platform-os", "", "Browser host operating system: linux (default) or macos (headful, us-east only, subject to capacity, no custom bandwidth limits); see command help for restrictions")
+	browsersCreateCmd.Flags().Int64("bandwidth-download-mbps", 0, "Download limit (internet to browser) in Mbps (1-300; default 300)")
+	browsersCreateCmd.Flags().Int64("bandwidth-upload-mbps", 0, "Upload limit (browser to internet) in Mbps (1-300; default 300)")
 	browsersCreateCmd.Flags().String("invocation-id", "", "Associate the browser session with an invocation")
 	browsersCreateCmd.Flags().Bool("kiosk", false, "Launch browser in kiosk mode")
 	browsersCreateCmd.Flags().IntP("timeout", "t", 60, "Timeout in seconds for the browser session")
@@ -4017,6 +4062,8 @@ func runBrowsersCreate(cmd *cobra.Command, args []string) error {
 	privateHosts, _ := cmd.Flags().GetStringSlice("private-host")
 	allowedHosts, _ := cmd.Flags().GetStringSlice("allowed-host")
 	proxyRoutes, _ := cmd.Flags().GetStringArray("proxy-route")
+	downloadMbps := readInt64Flag(cmd.Flags(), "bandwidth-download-mbps")
+	uploadMbps := readInt64Flag(cmd.Flags(), "bandwidth-upload-mbps")
 	startURL, _ := cmd.Flags().GetString("start-url")
 	startReplay, _ := cmd.Flags().GetBool("start-replay")
 	timezone, _ := cmd.Flags().GetString("timezone")
@@ -4053,6 +4100,10 @@ func runBrowsersCreate(cmd *cobra.Command, args []string) error {
 
 	if (poolID != "" || poolName != "") && cmd.Flags().Changed("allowed-host") {
 		return fmt.Errorf("--allowed-host cannot be used with --pool-id or --pool-name; a leased browser uses the pool's allowlist (set it with 'browser-pools create/update --allowed-host')")
+	}
+
+	if (poolID != "" || poolName != "") && (downloadMbps.Set || uploadMbps.Set) {
+		return fmt.Errorf("--bandwidth-download-mbps and --bandwidth-upload-mbps require a new browser and cannot be used with --pool-id or --pool-name")
 	}
 
 	if poolID != "" && poolName != "" {
@@ -4181,6 +4232,8 @@ func runBrowsersCreate(cmd *cobra.Command, args []string) error {
 		AllowedHosts:         allowedHosts,
 		AllowedHostsProvided: cmd.Flags().Changed("allowed-host"),
 		ProxyRoutes:          proxyRoutes,
+		DownloadMbps:         downloadMbps,
+		UploadMbps:           uploadMbps,
 		StartURL:             startURL,
 		StartReplay:          BoolFlag{Set: cmd.Flags().Changed("start-replay"), Value: startReplay},
 		Timezone:             timezone,
@@ -4343,6 +4396,8 @@ func runBrowsersUpdate(cmd *cobra.Command, args []string) error {
 		ClearAllowedHosts:         clearAllowedHosts,
 		ExpectedAllowlistRevision: expectedAllowlistRevision,
 		MutationID:                mutationID,
+		DownloadMbps:              readInt64Flag(cmd.Flags(), "bandwidth-download-mbps"),
+		UploadMbps:                readInt64Flag(cmd.Flags(), "bandwidth-upload-mbps"),
 		Output:                    out,
 	})
 }
