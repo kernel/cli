@@ -968,7 +968,7 @@ func init() {
 	browserPoolsCreateCmd.Flags().String("name", "", "Optional unique name for the pool")
 	browserPoolsCreateCmd.Flags().Int64("size", 0, "Number of browsers in the pool")
 	_ = browserPoolsCreateCmd.MarkFlagRequired("size")
-	browserPoolsCreateCmd.Flags().Int64("fill-rate", 0, "Percentage of the pool to fill per minute (minimum 0, default 25; most organizations are capped at 25)")
+	browserPoolsCreateCmd.Flags().Int64("fill-rate", 0, "Percentage of the pool to fill per minute (default 25; most organizations are capped at 25). The pool always adds at least one browser per minute, so 0 fills at that minimum rate")
 	browserPoolsCreateCmd.Flags().Int64("timeout", 0, "Idle timeout in seconds")
 	browserPoolsCreateCmd.Flags().Bool("stealth", false, "Deprecated: enable CAPTCHA solving and, if no proxy flag is set, use Kernel's default stealth proxy; prefer --captcha-solver and a proxy flag")
 	browserPoolsCreateCmd.Flags().Bool("captcha-solver", false, "Enable automatic CAPTCHA solving for pool browsers (off by default); use --proxy-mode=default to also select Kernel's default stealth proxy")
@@ -999,7 +999,7 @@ func init() {
 
 	browserPoolsUpdateCmd.Flags().String("name", "", "Update the pool name")
 	browserPoolsUpdateCmd.Flags().Int64("size", 0, "Number of browsers in the pool")
-	browserPoolsUpdateCmd.Flags().Int64("fill-rate", 0, "Replace the percentage of the pool to fill per minute (minimum 0; most organizations are capped at 25); omit to leave unchanged")
+	browserPoolsUpdateCmd.Flags().Int64("fill-rate", 0, "Replace the percentage of the pool to fill per minute (most organizations are capped at 25); omit to leave unchanged. The pool always adds at least one browser per minute, so 0 fills at that minimum rate")
 	browserPoolsUpdateCmd.Flags().Int64("timeout", 0, "Idle timeout in seconds")
 	browserPoolsUpdateCmd.Flags().Bool("stealth", false, "Deprecated: enable CAPTCHA solving and, without a proxy flag, move direct egress to Kernel's default stealth proxy; prefer --captcha-solver and a proxy flag")
 	browserPoolsUpdateCmd.Flags().Bool("captcha-solver", false, "Set automatic CAPTCHA solving for newly-warmed browsers without selecting a proxy; use --captcha-solver=false to disable")
@@ -1369,8 +1369,8 @@ func buildViewportParam(viewport string) (*kernel.BrowserViewportParam, error) {
 	return &vp, nil
 }
 
-// formatFillRate shows 0 as 0% because a pool with fill rate 0 never refills;
-// only a missing value is shown as "-".
+// formatFillRate shows the stored rate, including 0 (the pool then fills at
+// the minimum of one browser per minute); only a missing value is shown as "-".
 func formatFillRate(rate int64, present bool) string {
 	if !present {
 		return "-"
