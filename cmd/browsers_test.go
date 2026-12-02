@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -65,6 +66,7 @@ type FakeBrowsersService struct {
 	NewFunc            func(ctx context.Context, body kernel.BrowserNewParams, opts ...option.RequestOption) (*kernel.BrowserNewResponse, error)
 	UpdateFunc         func(ctx context.Context, id string, body kernel.BrowserUpdateParams, opts ...option.RequestOption) (*kernel.BrowserUpdateResponse, error)
 	DeleteByIDFunc     func(ctx context.Context, id string, opts ...option.RequestOption) error
+	CurlFunc           func(ctx context.Context, id string, body kernel.BrowserCurlParams, opts ...option.RequestOption) (*kernel.BrowserCurlResponse, error)
 	HTTPClientFunc     func(id string, opts ...option.RequestOption) (*http.Client, error)
 	LoadExtensionsFunc func(ctx context.Context, id string, body kernel.BrowserLoadExtensionsParams, opts ...option.RequestOption) error
 	ReplFunc           func(ctx context.Context, id string, body kernel.BrowserReplParams, opts ...option.RequestOption) (*kernel.BrowserReplResult, error)
@@ -104,6 +106,13 @@ func (f *FakeBrowsersService) DeleteByID(ctx context.Context, id string, opts ..
 		return f.DeleteByIDFunc(ctx, id, opts...)
 	}
 	return nil
+}
+
+func (f *FakeBrowsersService) Curl(ctx context.Context, id string, body kernel.BrowserCurlParams, opts ...option.RequestOption) (*kernel.BrowserCurlResponse, error) {
+	if f.CurlFunc != nil {
+		return f.CurlFunc(ctx, id, body, opts...)
+	}
+	return nil, errors.New("unexpected encoded curl request")
 }
 
 func (f *FakeBrowsersService) HTTPClient(id string, opts ...option.RequestOption) (*http.Client, error) {
@@ -331,6 +340,59 @@ func TestBrowsersCurlRawUsesBrowserHTTPClient(t *testing.T) {
 	assert.Equal(t, "application/x-www-form-urlencoded", gotContentType)
 	assert.Equal(t, "hello", gotBody)
 	assert.Equal(t, "proxied", string(data))
+}
+
+func TestBrowsersCurlResponseEncoding(t *testing.T) {
+	command, _, err := rootCmd.Find([]string{"browsers", "curl"})
+	require.NoError(t, err)
+	require.NotNil(t, command.Flags().Lookup("response-encoding"))
+
+	for _, tt := range []struct{ encoding, response string }{
+		{"utf8", "example response"},
+		{"base64", "/wAB"},
+	} {
+		t.Run(tt.encoding, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, http.MethodPost, r.Method)
+				assert.Equal(t, "/browsers/brw_123/curl", r.URL.Path)
+				data, err := io.ReadAll(r.Body)
+				assert.NoError(t, err)
+				assert.JSONEq(t, `{"url":"https://example.com/","method":"POST","body":"q=example","headers":{"Content-Type":"application/x-www-form-urlencoded","X-Test":"yes"},"timeout_ms":1500,"response_encoding":`+strconv.Quote(tt.encoding)+`}`, string(data))
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `{"status":201,"body":%q,"headers":{"X-Test":["one","two"]},"duration_ms":4}`, tt.response)
+			}))
+			t.Cleanup(server.Close)
+			output := filepath.Join(t.TempDir(), "response.txt")
+			client := kernel.NewClient(option.WithBaseURL(server.URL), option.WithAPIKey("test"))
+			cmd := &cobra.Command{Use: "curl"}
+			cmd.SetContext(context.WithValue(context.Background(), util.KernelClientKey, client))
+			cmd.Flags().String("response-encoding", "", "")
+			cmd.Flags().String("data", "q=example", "")
+			cmd.Flags().StringArray("header", []string{"X-Test: yes"}, "")
+			cmd.Flags().Float64("max-time", 1.5, "")
+			cmd.Flags().String("output", output, "")
+			cmd.Flags().Bool("include", true, "")
+			require.NoError(t, cmd.ParseFlags([]string{"--response-encoding=" + tt.encoding}))
+			require.NoError(t, runBrowsersCurl(cmd, []string{"brw_123", "https://example.com/"}))
+			data, err := os.ReadFile(output)
+			require.NoError(t, err)
+			assert.Equal(t, "201 Created\r\nX-Test: one\r\nX-Test: two\r\n\r\n"+tt.response, string(data))
+		})
+	}
+}
+
+func TestBrowsersCurlResponseEncodingValidation(t *testing.T) {
+	c := BrowsersCmd{}
+	for _, tc := range []struct {
+		in   BrowsersCurlInput
+		want string
+	}{
+		{BrowsersCurlInput{ResponseEncoding: "hex"}, "must be utf8 or base64"},
+		{BrowsersCurlInput{ResponseEncoding: "base64", MaxTime: 61 * time.Second}, "--max-time must be between 1 and 60 seconds"},
+		{BrowsersCurlInput{ResponseEncoding: "utf8", Headers: []string{"X-Test: one", "x-test: two"}}, "only supports one value per request header"},
+	} {
+		require.ErrorContains(t, c.Curl(context.Background(), tc.in), tc.want)
+	}
 }
 
 func TestBrowsersCurlIncludeWritesHeadersToOutputFile(t *testing.T) {
@@ -1250,9 +1312,10 @@ func TestBrowsersCreate_WithPlatformOS(t *testing.T) {
 func TestBrowsersPlatformAndCostHelp(t *testing.T) {
 	require.NotNil(t, browsersCreateCmd.Flags().Lookup("platform-os"))
 	assert.Contains(t, browsersCreateCmd.Long, "--fingerprint-os")
-	assert.Contains(t, browsersCreateCmd.Long, "not available yet")
+	assert.Contains(t, browsersCreateCmd.Long, "503 platform_unavailable when no macOS capacity is configured")
 	assert.Contains(t, browsersCreateCmd.Long, "us-east")
-	assert.Contains(t, browsersCreateCmd.Long, "unsupported_configuration")
+	assert.Contains(t, browsersCreateCmd.Long, "400 unsupported_configuration")
+	assert.Contains(t, browsersCreateCmd.Long, "--timezone overrides do not change placement")
 
 	require.NotNil(t, browsersGetCmd.Flags().Lookup("include-cost"))
 	assert.Contains(t, browsersGetCmd.Long, "provisional usage cost")
@@ -1267,6 +1330,52 @@ func TestBrowsersPlatformAndCostHelp(t *testing.T) {
 	tagUsage := browsersListCmd.Flags().Lookup("tag").Usage
 	assert.Contains(t, tagUsage, "last 24 hours")
 	assert.Contains(t, tagUsage, "--status=active")
+}
+
+func TestBrowserProfileStorageHelp(t *testing.T) {
+	for _, cmd := range []*cobra.Command{browsersCreateCmd, browsersUpdateCmd, browserPoolsAcquireCmd} {
+		assert.Contains(t, cmd.Long, "409 profile_storage_unavailable")
+		assert.Contains(t, cmd.Long, "4 GiB")
+	}
+	assert.Contains(t, browsersSaveProfileCmd.Long, "400 unsupported_profile_storage")
+	assert.Contains(t, browsersSaveProfileCmd.Long, "--save-changes")
+	assert.Contains(t, profilesCreateCmd.Long, "409 profile_storage_unavailable")
+	assert.Contains(t, profilesDownloadCmd.Long, "512 MiB")
+	assert.Contains(t, authConnectionsCreateCmd.Long, "400 profile_storage_unavailable")
+}
+
+func TestBrowsersExtensionsUpload_Names(t *testing.T) {
+	setupStdoutCapture(t)
+	paths := []string{t.TempDir(), t.TempDir()}
+	for _, dir := range paths {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(`{"manifest_version":3,"name":"Test","version":"1"}`), 0o600))
+	}
+	names := []string{"my-extension", "second_ext"}
+	calls := 0
+	b := BrowsersCmd{browsers: &FakeBrowsersService{
+		GetFunc: func(ctx context.Context, id string, params kernel.BrowserGetParams, _ ...option.RequestOption) (*kernel.BrowserGetResponse, error) {
+			return &kernel.BrowserGetResponse{SessionID: id}, nil
+		},
+		LoadExtensionsFunc: func(ctx context.Context, id string, params kernel.BrowserLoadExtensionsParams, _ ...option.RequestOption) error {
+			calls++
+			assert.Equal(t, "browser-1", id)
+			require.Len(t, params.Extensions, len(names))
+			for i, ext := range params.Extensions {
+				assert.Equal(t, names[i], ext.Name)
+				assert.NotNil(t, ext.ZipFile)
+			}
+			return nil
+		},
+	}}
+	in := BrowsersExtensionsUploadInput{Identifier: "browser-1", ExtensionPaths: paths, ExtensionNames: names}
+	require.NoError(t, b.ExtensionsUpload(context.Background(), in))
+	in.ExtensionNames = []string{"one"}
+	require.ErrorContains(t, b.ExtensionsUpload(context.Background(), in), "one --name per extension path")
+	in.ExtensionNames = []string{"one", "one"}
+	require.ErrorContains(t, b.ExtensionsUpload(context.Background(), in), "duplicate extension --name")
+	in.ExtensionNames = []string{"one", ".."}
+	require.ErrorContains(t, b.ExtensionsUpload(context.Background(), in), "invalid extension --name")
+	assert.Equal(t, 1, calls)
 }
 
 func TestBrowsersCreate_WithCaptchaSolver(t *testing.T) {
@@ -3016,6 +3125,75 @@ func TestBrowsersUpdateCommand_ClearTimezoneAndSetLocale(t *testing.T) {
 	require.NoError(t, runBrowsersUpdate(cmd, []string{"sess-1"}))
 	assert.Contains(t, outBuf.String(), "Timezone: America/New_York (default)")
 	assert.Contains(t, outBuf.String(), "Locale: de-DE (override)")
+}
+
+func TestBrowsersUpdateCommand_CaptchaSolver(t *testing.T) {
+	flag := browsersUpdateCmd.Flags().Lookup("captcha-solver")
+	require.NotNil(t, flag)
+	assert.Equal(t, "true", flag.NoOptDefVal)
+
+	const mismatchWarning = "requested enabled=false, but the browser reports enabled=true"
+	for _, tt := range []struct {
+		name, body, response string
+		args                 []string
+	}{
+		{"enabled", `{"captcha_solver_enabled":true}`, `{"session_id":"sess-1","captcha_solver":{"enabled":true}}`, []string{"--captcha-solver"}},
+		{"disabled", `{"captcha_solver_enabled":false}`, `{"session_id":"sess-1","captcha_solver":{"enabled":false}}`, []string{"--captcha-solver=false"}},
+		{"not confirmed", `{"name":"new-name","captcha_solver_enabled":false}`, `{"session_id":"sess-1","name":"new-name","captcha_solver":{"enabled":true}}`, []string{"--captcha-solver=false", "--name", "new-name"}},
+		{"not confirmed json", `{"captcha_solver_enabled":false}`, `{"session_id":"sess-1","captcha_solver":{"enabled":true}}`, []string{"--captcha-solver=false", "-o", "json"}},
+		{"omitted", `{"name":"new-name"}`, `{"session_id":"sess-1","name":"new-name"}`, []string{"--name", "new-name"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			buf := capturePtermOutput(t)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, http.MethodPatch, r.Method)
+				assert.Equal(t, "/browsers/sess-1", r.URL.Path)
+				body, err := io.ReadAll(r.Body)
+				assert.NoError(t, err)
+				assert.JSONEq(t, tt.body, string(body))
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, tt.response)
+			}))
+			t.Cleanup(server.Close)
+			client := kernel.NewClient(option.WithBaseURL(server.URL), option.WithAPIKey("test"))
+			cmd := &cobra.Command{Use: "update"}
+			cmd.SetContext(context.WithValue(context.Background(), util.KernelClientKey, client))
+			cmd.Flags().Bool("captcha-solver", false, "")
+			cmd.Flags().String("name", "", "")
+			addJSONOutputFlag(cmd)
+			require.NoError(t, cmd.ParseFlags(tt.args))
+
+			var err error
+			var stderr string
+			stdout := captureStdout(t, func() {
+				stderr = captureStderr(t, func() { err = runBrowsersUpdate(cmd, []string{"sess-1"}) })
+			})
+			require.NoError(t, err)
+			switch tt.name {
+			case "enabled":
+				assert.Contains(t, buf.String(), "CAPTCHA Solver: true")
+				assert.Empty(t, stderr)
+			case "disabled":
+				assert.Contains(t, buf.String(), "CAPTCHA Solver: false")
+				assert.Empty(t, stderr)
+			case "not confirmed":
+				// The applied result is still printed, and the mismatch is a warning on stderr.
+				assert.Contains(t, buf.String(), "Updated browser sess-1")
+				assert.Contains(t, buf.String(), "Name: new-name")
+				assert.Contains(t, buf.String(), "CAPTCHA Solver: true")
+				assert.NotContains(t, buf.String(), mismatchWarning)
+				assert.Contains(t, stderr, mismatchWarning)
+			case "not confirmed json":
+				var got map[string]any
+				require.NoError(t, json.Unmarshal([]byte(stdout), &got), "stdout must be valid JSON: %q", stdout)
+				assert.Equal(t, map[string]any{"enabled": true}, got["captcha_solver"])
+				assert.Contains(t, stderr, mismatchWarning)
+			default:
+				assert.NotContains(t, buf.String(), "CAPTCHA Solver:")
+				assert.Empty(t, stderr)
+			}
+		})
+	}
 }
 
 func TestLocationFlagsRegistered(t *testing.T) {

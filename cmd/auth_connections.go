@@ -1324,9 +1324,15 @@ var authConnectionsCmd = &cobra.Command{
 var authConnectionsCreateCmd = &cobra.Command{
 	Use:   "create",
 	Short: "Create a managed auth connection",
-	Long:  "Create managed authentication for a profile and domain combination",
-	Args:  cobra.NoArgs,
-	RunE:  runAuthConnectionsCreate,
+	Long: `Create managed authentication for a profile and domain combination. If the profile
+named by --profile-name does not exist, it is created automatically. If a connection
+already exists for that profile and domain, the API returns 409 Conflict.
+
+If a new profile would use the organization's own storage bucket, the API returns
+400 profile_storage_unavailable when that storage is paused, or 400 conflict when
+the storage configuration changed during creation. Retry the latter case.`,
+	Args: cobra.NoArgs,
+	RunE: runAuthConnectionsCreate,
 }
 
 var authConnectionsUpdateCmd = &cobra.Command{
@@ -1442,7 +1448,7 @@ func init() {
 	authConnectionsCreateCmd.Flags().Bool("no-auto-reauth", false, "Mark expired sessions as NEEDS_AUTH instead of attempting automatic re-authentication (auto re-auth is enabled by default)")
 	authConnectionsCreateCmd.Flags().Bool("hitl", false, "Pause an unsolved login CAPTCHA for a person to complete in the live view, then resume with 'kernel auth connections submit <id> --choice-id <choice-id>'; reauthentication never pauses (disabled by default)")
 	authConnectionsCreateCmd.Flags().Bool("record-session", false, "Record browser sessions for this connection by default (useful for debugging)")
-	authConnectionsCreateCmd.Flags().String("telemetry", "", "Configure telemetry for this connection's browser sessions (opt-in): --telemetry=all (default set), --telemetry=off (disable), or --telemetry=console,network (capture exactly those categories)")
+	authConnectionsCreateCmd.Flags().String("telemetry", "", "Configure telemetry for this connection's browser sessions (opt-in): --telemetry=all (default set), --telemetry=off (disable), or a comma-separated category list that overrides the default set. "+telemetryCategoryFlagHelp)
 	authConnectionsCreateCmd.Flags().String("telemetry-export-otlp", "", "Export this connection's captured telemetry over OTLP to one of the org's configured destinations, by ID or name; --telemetry-export-otlp=off disables export. Implies --telemetry=all when --telemetry is not set, since export requires capture")
 	authConnectionsCreateCmd.Flags().String("telemetry-storage", "", "Whether this connection's browser sessions persist captured telemetry to Kernel storage: on (default) or off. Turning storage off requires --telemetry-export-otlp=<destination> in the same command, so events are only available on the live stream and through the export")
 	authConnectionsCreateCmd.Flags().String("telemetry-cdp-exclude", "", "Leave the named CDP methods out of control telemetry's cdp_command events, comma-separated (e.g. Input.dispatchMouseEvent,Page.captureScreenshot); --telemetry-cdp-exclude=none clears the list. Excluded commands are still relayed to the browser, they just produce no event")
@@ -1478,7 +1484,7 @@ func init() {
 	authConnectionsUpdateCmd.Flags().Bool("no-auto-reauth", false, "Mark expired sessions as NEEDS_AUTH instead of attempting automatic re-authentication")
 	authConnectionsUpdateCmd.Flags().Bool("hitl", false, "Set whether an unsolved login CAPTCHA pauses for a person to complete in the live view instead of failing; resume with 'kernel auth connections submit <id> --choice-id <choice-id>'; use --hitl=false to disable; reauthentication never pauses")
 	authConnectionsUpdateCmd.Flags().Bool("record-session", false, "Set whether browser sessions are recorded by default; use --record-session=false to disable")
-	authConnectionsUpdateCmd.Flags().String("telemetry", "", "Update telemetry for future browser sessions: --telemetry=all (reset to default set), --telemetry=off (disable), or --telemetry=console,network (merge those categories into the current selection)")
+	authConnectionsUpdateCmd.Flags().String("telemetry", "", "Replace the saved telemetry selection for future browser sessions: --telemetry=all (default set), --telemetry=off (disable), or a comma-separated list of category overrides. Include any settings you want to keep. "+telemetryCategoryFlagHelp)
 	authConnectionsUpdateCmd.Flags().String("telemetry-export-otlp", "", "Update where future sessions export captured telemetry over OTLP, by destination ID or name; --telemetry-export-otlp=off disables export. Naming a destination requires passing --telemetry in the same command, since export and capture are validated together")
 	authConnectionsUpdateCmd.Flags().String("telemetry-storage", "", "Update whether future sessions persist captured telemetry to Kernel storage: on or off. Requires --telemetry in the same command; turning storage off also requires --telemetry-export-otlp=<destination>")
 	authConnectionsUpdateCmd.Flags().String("telemetry-cdp-exclude", "", "Leave the named CDP methods out of control telemetry's cdp_command events, comma-separated (e.g. Input.dispatchMouseEvent,Page.captureScreenshot); --telemetry-cdp-exclude=none clears the list. Excluded commands are still relayed to the browser, they just produce no event")
@@ -1509,7 +1515,7 @@ func init() {
 	authConnectionsLoginCmd.Flags().Bool("captcha-solver", false, "Override automatic CAPTCHA solving for this login; omit to inherit it. Enabling does not select a proxy; disabling inherited default stealth egress uses direct egress")
 	authConnectionsLoginCmd.Flags().Bool("record-session", false, "Override whether this login's browser session is recorded; use --record-session=false to disable")
 	authConnectionsLoginCmd.Flags().String("skill-mode", "", "Whether this login reads and writes learned domain skills: 'enabled' (default) or 'disabled'. Automatic reauths inherit the selected mode until a later accepted login sets enabled or omits the flag")
-	authConnectionsLoginCmd.Flags().String("telemetry", "", "Telemetry override for this login only, merged onto the connection's config: --telemetry=all, --telemetry=off, or --telemetry=console,network")
+	authConnectionsLoginCmd.Flags().String("telemetry", "", "Telemetry override for this login only: --telemetry=all, --telemetry=off, or a comma-separated list of category overrides. Omit to inherit the connection's telemetry. "+telemetryCategoryFlagHelp)
 	authConnectionsLoginCmd.Flags().String("telemetry-export-otlp", "", "Export override for this login only: an OTLP destination ID or name; --telemetry-export-otlp=off disables export for this login. Naming a destination requires passing --telemetry in the same command, since export and capture are validated together")
 	authConnectionsLoginCmd.Flags().String("telemetry-storage", "", "Storage override for this login only: on or off. Requires --telemetry in the same command; turning storage off also requires --telemetry-export-otlp=<destination>")
 	authConnectionsLoginCmd.Flags().String("telemetry-cdp-exclude", "", "Leave the named CDP methods out of control telemetry's cdp_command events, comma-separated (e.g. Input.dispatchMouseEvent,Page.captureScreenshot); --telemetry-cdp-exclude=none clears the list. Excluded commands are still relayed to the browser, they just produce no event")

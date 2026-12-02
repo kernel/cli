@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"testing"
 	"time"
 
 	"github.com/kernel/kernel-go-sdk"
 	"github.com/kernel/kernel-go-sdk/option"
 	"github.com/kernel/kernel-go-sdk/packages/pagination"
+	"github.com/pterm/pterm"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -233,6 +235,107 @@ func TestBrowserPoolsCreateAndUpdate_CaptchaSolver(t *testing.T) {
 		CaptchaSolver: BoolFlag{Set: true, Value: false},
 	})
 	require.ErrorContains(t, err, "--stealth=true")
+}
+
+func TestBrowserPoolsCreate_FillRate(t *testing.T) {
+	setupStdoutCapture(t)
+
+	var captured kernel.BrowserPoolNewParams
+	calls := 0
+	c := BrowserPoolsCmd{client: &FakeBrowserPoolsService{
+		NewFunc: func(_ context.Context, params kernel.BrowserPoolNewParams, _ ...option.RequestOption) (*kernel.BrowserPool, error) {
+			calls++
+			captured = params
+			return &kernel.BrowserPool{ID: "pool-1"}, nil
+		},
+	}}
+	require.NoError(t, c.Create(context.Background(), BrowserPoolsCreateInput{Size: 1}))
+	assert.False(t, captured.FillRatePerMinute.Valid(), "omit the field to use the API default")
+
+	in := BrowserPoolsCreateInput{Size: 1, FillRate: Int64Flag{Set: true}}
+	require.NoError(t, c.Create(context.Background(), in))
+	encoded, err := json.Marshal(captured)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"size":1,"fill_rate_per_minute":0}`, string(encoded))
+
+	in.FillRate.Value = -1
+	require.ErrorContains(t, c.Create(context.Background(), in), "--fill-rate must be zero or greater")
+	assert.Equal(t, 2, calls, "invalid fill rates must not reach the API")
+}
+
+func TestBrowserPoolsCreateAndUpdate_Proxy(t *testing.T) {
+	setupStdoutCapture(t)
+
+	for _, tt := range []struct {
+		name, id, proxyName, mode, wantProxy string
+	}{
+		{name: "by ID", id: "proxy-1", wantProxy: `{"id":"proxy-1"}`},
+		{name: "by name", proxyName: "my-proxy", wantProxy: `{"name":"my-proxy"}`},
+		{name: "direct", mode: "direct", wantProxy: `{"mode":"direct"}`},
+		{name: "default", mode: "default", wantProxy: `{"mode":"default"}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var created kernel.BrowserPoolNewParams
+			var updated kernel.BrowserPoolUpdateParams
+			fake := &FakeBrowserPoolsService{
+				NewFunc: func(_ context.Context, body kernel.BrowserPoolNewParams, _ ...option.RequestOption) (*kernel.BrowserPool, error) {
+					created = body
+					return &kernel.BrowserPool{ID: "pool-1"}, nil
+				},
+				UpdateFunc: func(_ context.Context, id string, body kernel.BrowserPoolUpdateParams, _ ...option.RequestOption) (*kernel.BrowserPool, error) {
+					updated = body
+					return &kernel.BrowserPool{ID: id}, nil
+				},
+			}
+			c := BrowserPoolsCmd{client: fake}
+			require.NoError(t, c.Create(context.Background(), BrowserPoolsCreateInput{Size: 1, ProxyID: tt.id, ProxyName: tt.proxyName, ProxyMode: tt.mode}))
+			body, err := json.Marshal(created)
+			require.NoError(t, err)
+			assert.JSONEq(t, `{"size":1,"proxy":`+tt.wantProxy+`}`, string(body))
+			require.NoError(t, c.Update(context.Background(), BrowserPoolsUpdateInput{IDOrName: "pool-1", ProxyID: tt.id, ProxyName: tt.proxyName, ProxyMode: tt.mode}))
+			body, err = json.Marshal(updated)
+			require.NoError(t, err)
+			assert.JSONEq(t, `{"proxy":`+tt.wantProxy+`}`, string(body))
+		})
+	}
+}
+
+func TestBrowserPoolsGet_ShowsResolvedProxyOrLegacyID(t *testing.T) {
+	for _, tt := range []struct{ config, want string }{
+		{`{"proxy":{"name":"my-proxy","id":"proxy-1"}}`, "my-proxy (proxy-1)"},
+		{`{"proxy":{"mode":"direct"}}`, "direct"},
+		{`{"proxy_id":"proxy-legacy"}`, "proxy-legacy"},
+	} {
+		t.Run(tt.want, func(t *testing.T) {
+			setupStdoutCapture(t)
+			client := &FakeBrowserPoolsService{GetFunc: func(_ context.Context, _ string, _ ...option.RequestOption) (*kernel.BrowserPool, error) {
+				var pool kernel.BrowserPool
+				err := json.Unmarshal([]byte(`{"browser_pool_config":`+tt.config+`}`), &pool)
+				return &pool, err
+			}}
+			require.NoError(t, (BrowserPoolsCmd{client: client}).Get(context.Background(), BrowserPoolsGetInput{IDOrName: "pool-1"}))
+			assert.Contains(t, outBuf.String(), tt.want)
+		})
+	}
+}
+
+func TestBrowserPoolsGet_ShowsFillRate(t *testing.T) {
+	for _, tt := range []struct{ name, config, want string }{
+		{"zero", `{"fill_rate_per_minute":0}`, "0%"},
+		{"set", `{"fill_rate_per_minute":25}`, "25%"},
+		{"absent", `{}`, "-"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			setupStdoutCapture(t)
+			client := &FakeBrowserPoolsService{GetFunc: func(_ context.Context, _ string, _ ...option.RequestOption) (*kernel.BrowserPool, error) {
+				var pool kernel.BrowserPool
+				err := json.Unmarshal([]byte(`{"browser_pool_config":`+tt.config+`}`), &pool)
+				return &pool, err
+			}}
+			require.NoError(t, (BrowserPoolsCmd{client: client}).Get(context.Background(), BrowserPoolsGetInput{IDOrName: "pool-1"}))
+			assert.Regexp(t, `Fill Rate\s+\|\s+`+regexp.QuoteMeta(tt.want)+`\s`, pterm.RemoveColorFromString(outBuf.String()))
+		})
+	}
 }
 
 func TestBrowserPoolsGet_ShowsRegion(t *testing.T) {
@@ -715,9 +818,24 @@ func TestBrowserPoolsUpdate_RejectsInvalidDurableInputs(t *testing.T) {
 		wantErr string
 	}{
 		{
-			name:    "conflicting proxy flags",
+			name:    "legacy clear with proxy ID",
 			input:   BrowserPoolsUpdateInput{ProxyID: "proxy-1", ClearProxy: true},
-			wantErr: "cannot specify both --proxy-id and --clear-proxy",
+			wantErr: "cannot combine --clear-proxy with --proxy-id, --proxy-name, or --proxy-mode",
+		},
+		{
+			name:    "legacy clear with proxy name",
+			input:   BrowserPoolsUpdateInput{ProxyName: "my-proxy", ClearProxy: true},
+			wantErr: "cannot combine --clear-proxy with --proxy-id, --proxy-name, or --proxy-mode",
+		},
+		{
+			name:    "conflicting proxy selection and mode",
+			input:   BrowserPoolsUpdateInput{ProxyName: "my-proxy", ProxyMode: "direct"},
+			wantErr: "must specify at most one of --proxy-name, --proxy-mode",
+		},
+		{
+			name:    "invalid proxy mode",
+			input:   BrowserPoolsUpdateInput{ProxyMode: "bogus"},
+			wantErr: `unknown proxy mode "bogus": must be one of direct, default`,
 		},
 		{
 			name:    "conflicting start URL flags",

@@ -111,9 +111,11 @@ var authContextCmd = &cobra.Command{
 	Long: `Show the identity and authorization context resolved for requests made with the current credentials.
 
 Displays the authenticated principal, organization, credential scope, and effective request scope.
+An auth source of vercel means a Vercel Marketplace resource token.
 For service-account credentials, it also shows the effective policy and sanitized workload-identity
-issuer, federation-rule, and external-subject digest metadata. Assertions and credential secrets are
-never returned.`,
+issuer, federation-rule, and external-subject digest metadata. API-key policies show concrete
+allowed actions, not the wildcard shorthand used to set them. Assertions and credential secrets
+are never returned.`,
 	Args: cobra.NoArgs,
 	RunE: runAuthContext,
 }

@@ -21,22 +21,24 @@ import (
 )
 
 type AuditLogsDownloadInput struct {
-	Start         string
-	End           string
-	Search        string
-	Method        string
-	ExcludeMethod string
-	IncludeGet    bool
-	Service       string
-	AuthStrategy  string
-	UserIDs       []string
-	Format        string
-	To            string
-	Force         bool
+	Start          string
+	End            string
+	Search         string
+	Method         string
+	ExcludeMethods []string
+	IncludeGet     bool
+	Service        string
+	AuthStrategy   string
+	UserIDs        []string
+	ChunkSize      Int64Flag
+	Format         string
+	To             string
+	Force          bool
 }
 
 const (
 	auditLogsDownloadMaxRange   = 30 * 24 * time.Hour
+	auditLogsMaxChunkSize       = 50000
 	auditLogsChunkAttempts      = 7
 	auditLogsChunkMaxRetryDelay = 8 * time.Second
 )
@@ -203,6 +205,12 @@ func buildAuditLogsDownloadParams(in AuditLogsDownloadInput) (kernel.AuditLogExp
 
 	params.Start = start
 	params.End = end
+	if in.ChunkSize.Set {
+		if in.ChunkSize.Value < 1 || in.ChunkSize.Value > auditLogsMaxChunkSize {
+			return params, fmt.Errorf("--chunk-size must be between 1 and %d", auditLogsMaxChunkSize)
+		}
+		params.Limit = kernel.Int(in.ChunkSize.Value)
+	}
 	switch in.Format {
 	case "", "jsonl.gz":
 		params.Format = kernel.AuditLogExportChunkParamsFormatJSONLGz
@@ -217,7 +225,10 @@ func buildAuditLogsDownloadParams(in AuditLogsDownloadInput) (kernel.AuditLogExp
 	if in.Method != "" {
 		params.Method = kernel.String(in.Method)
 	}
-	params.ExcludeMethod = auditLogExcludeMethods(in.Method, in.ExcludeMethod, in.IncludeGet)
+	params.ExcludeMethod, err = auditLogExcludeMethods(in.Method, in.ExcludeMethods, in.IncludeGet)
+	if err != nil {
+		return params, err
+	}
 	if in.Service != "" {
 		params.Service = kernel.String(in.Service)
 	}
@@ -292,20 +303,22 @@ func runAuditLogsDownload(cmd *cobra.Command, args []string) error {
 	end, _ := cmd.Flags().GetString("end")
 	search, _ := cmd.Flags().GetString("search")
 	method, _ := cmd.Flags().GetString("method")
-	excludeMethod, _ := cmd.Flags().GetString("exclude-method")
+	excludeMethods, _ := cmd.Flags().GetStringSlice("exclude-method")
 	includeGet, _ := cmd.Flags().GetBool("include-get")
 	service, _ := cmd.Flags().GetString("service")
 	authStrategy, _ := cmd.Flags().GetString("auth-strategy")
 	userIDs, _ := cmd.Flags().GetStringArray("user-id")
+	chunkSize, _ := cmd.Flags().GetInt64("chunk-size")
 	format, _ := cmd.Flags().GetString("format")
 	to, _ := cmd.Flags().GetString("to")
 	force, _ := cmd.Flags().GetBool("force")
 
 	return c.Download(cmd.Context(), AuditLogsDownloadInput{
 		Start: start, End: end, Search: search, Method: method,
-		ExcludeMethod: excludeMethod, IncludeGet: includeGet, Service: service,
+		ExcludeMethods: excludeMethods, IncludeGet: includeGet, Service: service,
 		AuthStrategy: authStrategy, UserIDs: userIDs, Format: format,
-		To: to, Force: force,
+		ChunkSize: Int64Flag{Set: cmd.Flags().Changed("chunk-size"), Value: chunkSize},
+		To:        to, Force: force,
 	})
 }
 
@@ -327,11 +340,12 @@ func init() {
 	auditLogsDownloadCmd.Flags().String("end", "", "Exclusive end of the export window, RFC3339 or YYYY-MM-DD (required)")
 	auditLogsDownloadCmd.Flags().String("search", "", "Free-text search")
 	auditLogsDownloadCmd.Flags().String("method", "", "Filter by HTTP method")
-	auditLogsDownloadCmd.Flags().String("exclude-method", "", "Exclude an HTTP method")
+	auditLogsDownloadCmd.Flags().StringSlice("exclude-method", nil, auditLogExcludeMethodHelp)
 	auditLogsDownloadCmd.Flags().Bool("include-get", false, "Include GET requests, which are excluded by default")
 	auditLogsDownloadCmd.Flags().String("service", "", "Filter by service")
 	auditLogsDownloadCmd.Flags().String("auth-strategy", "", "Filter by authentication strategy")
 	auditLogsDownloadCmd.Flags().StringArray("user-id", nil, "Filter by user ID (repeatable)")
+	auditLogsDownloadCmd.Flags().Int64("chunk-size", auditLogsMaxChunkSize, "Maximum records per chunk (1–50000); does not limit the total download")
 	auditLogsDownloadCmd.Flags().String("format", "jsonl.gz", "Export format: jsonl.gz or jsonl")
 	auditLogsDownloadCmd.Flags().String("to", "", "Output file path (defaults to a name derived from the window and --format)")
 	auditLogsDownloadCmd.Flags().Bool("force", false, "Overwrite the output file")

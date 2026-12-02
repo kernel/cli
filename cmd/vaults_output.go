@@ -69,7 +69,7 @@ var vaultItemFields = vaultOutputFields{
 		"provider": nil, "wallet": nil, "card_mode": nil, "user_id": nil, "payment_method_id": nil, "card_id": nil, "checkout_origin": nil,
 		"amount": nil, "currency": nil, "merchant": nil, "merchant_name": nil, "merchant_url": nil, "merchant_country": nil, "merchant_category": nil, "merchant_category_code": nil,
 		"subtotal": nil, "shipping": nil, "tax": nil, "discount": nil,
-		"context": nil, "expires_at": nil, "description": nil, "account": nil, "connection_id": nil,
+		"context": nil, "expires_at": nil, "description": nil, "domain": nil, "account": nil, "connection_id": nil,
 		"requests":        onePasswordRequestFields,
 		"fields":          vaultFieldsOf("name label type required sensitive"),
 		"provider_config": vaultFieldsOf("id name"),
@@ -408,6 +408,9 @@ func printVaultItem(item *kernel.VaultItemUnion, output string) error {
 	}
 	if item.Type == "credential" {
 		rows = append(rows, []string{"version", fmt.Sprint(item.Version)})
+		if item.Spec.Domain != "" {
+			rows = append(rows, []string{"domain", item.Spec.Domain})
+		}
 		if item.Spec.Provider == "1password" {
 			if item.Spec.Account != "" {
 				rows = append(rows, []string{"1Password account (immutable)", item.Spec.Account})
@@ -679,7 +682,7 @@ func printVaultItemGuidance(item *kernel.VaultItemUnion, actions vaultItemAction
 			} else {
 				switch item.State.Status {
 				case "requested", "pending_authorization", "ready":
-					pterm.Info.Println("Visa may require passkey approval through spend_approval; an alias-mode card may instead require fresh security-code collection. share the link privately and never open it for the cardholder; an unused link expires after 30 minutes. alias-mode cards normally expire five minutes after collection. ready means card details are available, not that the merchant charged the card; fill and submit before expires_at.")
+					pterm.Info.Println("Visa may require passkey approval through spend_approval; an alias-mode card may instead require fresh security-code collection. share the link privately and never open it for the cardholder; an unused link expires after 30 minutes. alias-mode cards expire by default five or fifteen minutes after collection, depending on the card's storage backend. ready means card details are available, not that the merchant charged the card; fill and submit before expires_at.")
 				}
 				switch item.State.Status {
 				case "ready", "declined", "expired", "consumed":
@@ -919,7 +922,7 @@ func printVaultPaymentMethods(provider string, methods []kernel.VaultPaymentMeth
 		}
 	}
 	if provider == "kernel" {
-		pterm.Info.Println("select payment_method_id explicitly for payment_request items and for card items when the wallet has no default card. a legacy default card may be selected by omitting it only from a card spec. " + kernelEligibilityHelp)
+		pterm.Info.Println("select payment_method_id explicitly for payment_request items and for card items when the wallet has no default card. omitting it from a card spec selects the default card (id card), which exists only on KERNEL wallets created before add_payment_method. " + kernelEligibilityHelp)
 		pterm.Info.Println("pending_enrollment needs the returned action: card_enrollment is a hosted link for the cardholder, while card_ingest is for the card's issuer backend. removal_pending means retry remove_payment_method later; recovery_required handling depends on status_reason.")
 	} else {
 		pterm.Info.Println("select an id explicitly in the purchase --spec json: Link uses payment_method_id; AgentCard cards use card_id (or omit it for cardholder selection). capabilities are advisory; missing means unknown, not ineligible.")

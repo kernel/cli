@@ -88,8 +88,9 @@ otherwise, the api resolves the project from your credentials and its defaults.
 vault names, item keys, and project ownership are immutable.
 
 1. create/select a vault, then create a provider wallet and follow any returned action.
-   for kernel, share a hosted card_enrollment url with the cardholder, or use
-   add_payment_method --enrollment server when the card's issuer will post to card_ingest.
+   a KERNEL wallet starts connected and empty, with no action. use items invoke
+   add_payment_method for each card and share the returned card_enrollment url with the
+   cardholder, or pass --enrollment server when the card's issuer will post to card_ingest.
    for Shop Pay, share shop_pay_oauth. a VGS wallet instead binds a required VGS provider
    configuration and connects without storing cards or payment methods. card details and
    OAuth approval stay with their provider.
@@ -130,7 +131,7 @@ permitted checkout domains are displayed when returned. Link card/payment_reques
 card fill is limited to the origin where the purchase was authorized (or merchant_url's origin
 when authorized without a checkout); payment-method-funded KERNEL card, KERNEL payment_request,
 and VGS card fill use merchant_url's exact origin, while a KERNEL single-use card uses its
-registrable domain. AgentCard domains are provider-assigned. there is no domain-setting api.
+registrable domain. AgentCard domains are provider-assigned. payment fill domains cannot be set separately.
 never supply card data, VGS aliases, OAuth codes, ciphertext, or secrets in shell arguments. use
 protected file or stdin inputs where documented, including cards create --spec-file for a
 single-use KERNEL card or VGS card.
@@ -279,8 +280,9 @@ approval and browser Authorised responses are not capture or fulfillment evidenc
 use only when advertised for an AgentCard card. keep the returned approval page open,
 poll until ready_to_submit, then submit native Pay before preparation.expires_at.
 preparations are single-use, including after failure or expiry; never retry automatically.
-confirm_transaction reports a real merchant outcome for an issued KERNEL Visa or Shop Pay
-credential. it requires --params or --spec-file without type, with all of: status (APPROVED,
+confirm_transaction reports a real merchant outcome for an issued KERNEL card or Shop Pay
+credential. KERNEL alias cards record the outcome without contacting the issuer.
+it requires --params or --spec-file without type, with all of: status (APPROVED,
 DECLINED, PENDING, ERROR, CANCELLED), transaction_type (PURCHASE, AUTHORIZATION, CAPTURE,
 REFUND, REVERSAL, VERIFICATION, CHARGEBACK, FRAUD), amount (integer minor units 0..1000000,
 no greater than the approved amount), currency (three uppercase letters matching the approved
@@ -288,7 +290,9 @@ purchase currency), and occurred_at (RFC3339). Shop Pay accepts only PURCHASE, A
 or CAPTURE. an APPROVED outcome may add order_id (1..255 characters) and order_url (https,
 max 2048 characters); other outcomes may add failure_code (1..64 lowercase letters, digits,
 or underscores). payment_declined is only for DECLINED, which accepts no other failure code.
-unknown fields are rejected. never infer success; each purchase accepts one report. ` + kernelTransactionHelp + `.
+Shop Pay forwards the order details or failure code to Shop Pay. KERNEL cards store these
+with the purchase without reporting them to the issuer. unknown fields are rejected.
+never infer success; each purchase accepts one report. ` + kernelTransactionHelp + `.
 add_payment_method is valid only when advertised by a connected KERNEL wallet.
 --enrollment hosted is the default and returns a single-use card_enrollment url for the
 cardholder that expires after 30 minutes. --enrollment server returns a single-use
@@ -363,10 +367,11 @@ and never retry automatically. 400/403/404/409 rejections mean the tool was not 
   extension decides whether an approved login matches and refuses pages that do not.
   use target_id when several open pages have that exact url, and entry_id when several
   entries are approved and the page origin does not identify exactly one. optional timeout_ms
-  is 1-30000. the extension selects fields and submits. fill_submitted exits 0
-  and does not confirm sign-in; inspect the page. fill_failed and fill_unknown exit
-  nonzero. 1pw_fill can submit the form, so never retry automatically. check the page
-  first before retrying.
+  is 1-30000. the extension selects fields and submits. fill_submitted exits 0;
+  fill_failed and fill_unknown exit nonzero.
+
+` + vaultOnePasswordFillOutcomeHelp + `
+
 1pw_update_access_token (stored-token credentials only): --spec-file, never --params,
   with access_token and optional access_token_expires_at (RFC3339). omitting the
   expiry clears the previously supplied expiry.
@@ -463,7 +468,7 @@ JSON
 	items.AddCommand(itemList, itemGet, itemEvents, invoke, newVaultWebMCPCommand(), newVaultDeleteCommand(true))
 
 	wallets := &cobra.Command{Use: "wallets", Short: "connect provider wallets and inspect funding methods"}
-	walletCreate := &cobra.Command{Use: "create <vault> <key> --provider <link|agentcard|kernel|shop_pay|vgs> --spec '<json>'", Short: "create a wallet and display its connection or enrollment action", Args: cobra.ExactArgs(2), PreRunE: vaultPreRun,
+	walletCreate := &cobra.Command{Use: "create <vault> <key> --provider <link|agentcard|kernel|shop_pay|vgs> --spec '<json>'", Short: "create a wallet and show any provider action", Args: cobra.ExactArgs(2), PreRunE: vaultPreRun,
 		Long: "create a wallet at an immutable key and follow any returned provider action.\na connected Link wallet pays through card or payment_request items; connected Shop Pay and VGS wallets pay through card items. VGS wallets hold no cards or payment methods themselves. returned descriptions and the flows below are authoritative.\n" + vaultSpecHelp + vaultWalletSpecHelp + "\n" + linkCardFlowHelp + "\n" + vgsCardFlowHelp,
 		Example: `  kernel vaults wallets create checkout wallet-1 \
     --provider link --spec '{
@@ -480,7 +485,8 @@ JSON
   kernel vaults wallets create checkout wallet-1 \
     --provider agentcard --spec '{}'
 
-  kernel vaults wallets create checkout cardholder --provider kernel --spec '{}' --open
+  kernel vaults wallets create checkout cardholder --provider kernel --spec '{}'
+  kernel vaults items invoke checkout cardholder add_payment_method
 
   kernel vaults wallets create checkout shopper --provider shop_pay --spec '{
     "authorization":{"method":"oauth","client":{"type":"kernel_managed"}}
@@ -502,16 +508,17 @@ JSON
 	walletCreate.MarkFlagsMutuallyExclusive("provider-config-id", "provider-config-name")
 	walletCreate.Flags().String("token-refresh", "", "imported Link grant refresher: kernel (default) or customer; fixed at wallet creation")
 	walletCreate.Flags().String("tokens-file", "", "import Link token json from a file (use '-' for stdin): access_token plus refresh_token for kernel refresh, access_token only for customer refresh")
-	walletCreate.Flags().Bool("open", false, "open a returned https connection/enrollment url; cardholder use only, agents must share privately")
+	walletCreate.Flags().Bool("open", false, "open a returned https provider action url, if any; cardholder use only, agents must share privately")
 	addVaultJSONOutputFlag(walletCreate)
 	methods := &cobra.Command{Use: "payment-methods <vault> <key>", Short: "fetch advertised live wallet payment methods", Args: cobra.ExactArgs(2), PreRunE: vaultPreRun,
-		Long: "fetch payment_methods through the item's GET expansion. the wallet must advertise this expansion.\ndisplays selectable ids and advisory capabilities; never automatically chooses a funding method. for stored-value methods such as a Link balance, the available amount is read live from the provider, never stored by KERNEL, and shown in the currency's smallest unit with a lowercase ISO 4217 currency code; an absent amount means the provider did not report it.\njson returns the item with expanded.payment_methods, like items get --expand payment_methods.",
+		Long: "show payment methods the wallet advertises.\ndisplays selectable ids and advisory capabilities; never automatically chooses a funding method. for stored-value methods such as a Link balance, the available amount is read live from the provider, never stored by KERNEL, and shown in the currency's smallest unit with a lowercase ISO 4217 currency code; an absent amount means the provider did not report it.\nonly KERNEL wallets predating add_payment_method have a default card (id card). a card spec selects that card if you omit payment_method_id. find a pending card's enrollment action here, not on the wallet.\njson returns the item with expanded.payment_methods, like kernel vaults items get --expand payment_methods.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			project, _ := cmd.Flags().GetString("project")
 			return getVaultsHandler(cmd).GetItem(cmd.Context(), args[0], args[1], 0, []string{"payment_methods"}, resolveProjectSelection(project), vaultOutput(cmd), false)
 		}}
 	addVaultJSONOutputFlag(methods)
-	walletGet := &cobra.Command{Use: "get <vault> <key>", Short: "get a wallet's state and hosted enrollment action", Args: cobra.ExactArgs(2), PreRunE: vaultPreRun,
+	walletGet := &cobra.Command{Use: "get <vault> <key>", Short: "get a wallet's state and any provider action", Args: cobra.ExactArgs(2), PreRunE: vaultPreRun,
+		Long: "get a wallet's current state. for KERNEL card enrollment, use kernel vaults wallets payment-methods to see the action on the card rather than on the wallet.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			project, _ := cmd.Flags().GetString("project")
 			wait, _ := cmd.Flags().GetInt64("wait")
@@ -519,7 +526,7 @@ JSON
 			return getVaultsHandler(cmd).GetItem(cmd.Context(), args[0], args[1], wait, nil, resolveProjectSelection(project), vaultOutput(cmd), open)
 		}}
 	walletGet.Flags().Int64("wait", 0, "hold while pending for up to this many seconds (0-60); observe only")
-	walletGet.Flags().Bool("open", false, "open a returned https enrollment url; cardholder use only, agents must share privately")
+	walletGet.Flags().Bool("open", false, "open a returned https provider action url, if any; cardholder use only, agents must share privately")
 	addVaultJSONOutputFlag(walletGet)
 	wallets.AddCommand(walletCreate, walletGet, methods)
 

@@ -58,17 +58,13 @@ failure requires rotating the VGS configuration secret before creating a new car
 merchant fields are recorded but do not constrain what the browser submits.`
 
 const vaultWalletSpecHelp = `
-for --provider kernel, use --spec '{}'. if creation returns card_enrollment,
-share it with the cardholder; never enter card details in the cli. where the wallet
-advertises add_payment_method, creation instead returns an empty connected wallet and
-each card is enrolled through that operation. its default hosted flow returns a
-card_enrollment link for the cardholder; --enrollment server returns a card_ingest url
-for the card's issuer backend and is available only when the organization's card backend
-is configured. use wallets get --wait 60 to observe
-connection, then wallets payment-methods to inspect card status and token eligibility.
-a connected wallet may have zero cards or cards that are still ineligible while network
-token enrollment runs.
-` + kernelWalletHelp + `. ` + kernelEligibilityHelp + `.
+for --provider kernel, use --spec '{}'. a new wallet is connected with no cards or
+provider action. use kernel vaults items invoke <vault> <key> add_payment_method to
+enroll each card, then kernel vaults wallets payment-methods to check card status and
+eligibility. network token enrollment may still be pending. never enter card details
+in the cli.
+` + kernelWalletHelp + `
+` + kernelEligibilityHelp + `.
 kernel wallets accept neither provider configuration flags nor --tokens-file.
 Shop Pay wallets also accept neither: they always use KERNEL-managed OAuth. creation returns
 shop_pay_oauth; share its url unchanged with the shopper and observe with wallets get --wait 60.
@@ -117,11 +113,9 @@ type AgentCardWalletSpec = {
 };
 
 // cards stored with KERNEL-managed credentials. each is a wallet payment method.
-// where add_payment_method is advertised, creation returns an empty connected wallet;
-// invoke add_payment_method once for each card enrollment. hosted (the default) returns
-// a card_enrollment action for the cardholder; server returns a card_ingest action for
-// the card's issuer backend. otherwise creation returns the default card's
-// card_enrollment action and connects after that card is stored.
+// creation returns a connected wallet with no cards or action. invoke add_payment_method
+// once per card. hosted (the default) returns a card_enrollment action for the
+// cardholder; server returns a card_ingest action for the card's issuer backend.
 // KERNEL enrolls stored cards for agentic network tokens when supported; until then
 // payment-methods can report capabilities.single_use_card.eligible=false.
 // card numbers never reach KERNEL or the cli. no provider config or tokens.
@@ -203,6 +197,8 @@ only for checkouts without prepare_checkout; prepared checkouts use the preparat
 // origin until expires_at. Mastercard purchases need no hosted approval. a Visa purchase
 // returns spend_approval: the cardholder approves it with a Visa passkey before the code is
 // issued, or supplies a fresh security code when agentic token issuance is unavailable.
+// alias-mode cards expire by default five or fifteen minutes after security-code collection,
+// depending on the card's storage backend. use expires_at; an expired card needs a new purchase.
 // single_use_card instead stores caller-supplied card details and is ready on creation.
 // it supports only fill, on any https page in merchant_url's registrable domain, and fill
 // does not consume it. updates are not supported in either mode.

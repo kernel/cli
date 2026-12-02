@@ -39,6 +39,7 @@ type BrowsersService interface {
 	New(ctx context.Context, body kernel.BrowserNewParams, opts ...option.RequestOption) (res *kernel.BrowserNewResponse, err error)
 	Update(ctx context.Context, idOrName string, body kernel.BrowserUpdateParams, opts ...option.RequestOption) (res *kernel.BrowserUpdateResponse, err error)
 	DeleteByID(ctx context.Context, idOrName string, opts ...option.RequestOption) (err error)
+	Curl(ctx context.Context, idOrName string, body kernel.BrowserCurlParams, opts ...option.RequestOption) (*kernel.BrowserCurlResponse, error)
 	HTTPClient(id string, opts ...option.RequestOption) (*http.Client, error)
 	LoadExtensions(ctx context.Context, idOrName string, body kernel.BrowserLoadExtensionsParams, opts ...option.RequestOption) (err error)
 	Repl(ctx context.Context, idOrName string, body kernel.BrowserReplParams, opts ...option.RequestOption) (res *kernel.BrowserReplResult, err error)
@@ -636,6 +637,7 @@ type BrowsersUpdateInput struct {
 	ProxyMode           string
 	ClearProxy          bool
 	DisableDefaultProxy BoolFlag
+	CaptchaSolver       BoolFlag
 	ProfileID           string
 	ProfileName         string
 	ProfileSaveChanges  BoolFlag
@@ -1507,11 +1509,14 @@ func (b BrowsersCmd) Update(ctx context.Context, in BrowsersUpdateInput) error {
 	}
 
 	// Validate that at least one update option is provided
-	if !hasProxyChange && !hasProfileChange && !hasViewportChange && in.Telemetry == "" && in.TelemetryCdpExclude == "" && !hasNameChange && !hasTagsChange && !hasStartURLChange && !hasLocationChange && !hasAllowedHostsChange {
-		return fmt.Errorf("must specify at least one of: --proxy-id, --proxy-name, --proxy-mode, --clear-proxy, --disable-default-proxy, --profile-id, --profile-name, --viewport, --telemetry, --telemetry-cdp-exclude, --name, --clear-name, --tag, --clear-tags, --start-url, --timezone, --clear-timezone, --locale, --clear-locale, --allowed-host, or --clear-allowed-hosts")
+	if !hasProxyChange && !in.CaptchaSolver.Set && !hasProfileChange && !hasViewportChange && in.Telemetry == "" && in.TelemetryCdpExclude == "" && !hasNameChange && !hasTagsChange && !hasStartURLChange && !hasLocationChange && !hasAllowedHostsChange {
+		return fmt.Errorf("must specify at least one of: --proxy-id, --proxy-name, --proxy-mode, --clear-proxy, --disable-default-proxy, --captcha-solver, --profile-id, --profile-name, --viewport, --telemetry, --telemetry-cdp-exclude, --name, --clear-name, --tag, --clear-tags, --start-url, --timezone, --clear-timezone, --locale, --clear-locale, --allowed-host, or --clear-allowed-hosts")
 	}
 
 	params := kernel.BrowserUpdateParams{}
+	if in.CaptchaSolver.Set {
+		params.CaptchaSolverEnabled = kernel.Bool(in.CaptchaSolver.Value)
+	}
 
 	// Handle name changes
 	if in.ClearName {
@@ -1617,6 +1622,11 @@ func (b BrowsersCmd) Update(ctx context.Context, in BrowsersUpdateInput) error {
 	if err != nil {
 		return util.CleanedUpSdkError{Err: err}
 	}
+	// The rest of the update was applied, so print the result and report the
+	// mismatch on stderr where it can't corrupt -o json output.
+	if in.CaptchaSolver.Set && browser.CaptchaSolver.JSON.Enabled.Valid() && browser.CaptchaSolver.Enabled != in.CaptchaSolver.Value {
+		defer pterm.Warning.WithWriter(os.Stderr).Printfln("The API did not apply the requested CAPTCHA solver state: requested enabled=%t, but the browser reports enabled=%t. Check it with 'kernel browsers get %s'.", in.CaptchaSolver.Value, browser.CaptchaSolver.Enabled, browser.SessionID)
+	}
 
 	if in.Output == "json" {
 		return util.PrintPrettyJSON(browser)
@@ -1641,6 +1651,9 @@ func (b BrowsersCmd) Update(ctx context.Context, in BrowsersUpdateInput) error {
 	}
 	if hasProfileChange {
 		pterm.Info.Printf("Profile save changes: %t\n", browser.ProfileSaveChanges)
+	}
+	if in.CaptchaSolver.Set && browser.CaptchaSolver.JSON.Enabled.Valid() {
+		pterm.Info.Printf("CAPTCHA Solver: %t\n", browser.CaptchaSolver.Enabled)
 	}
 	if hasStartURLChange {
 		pterm.Info.Printf("Start URL: %s\n", util.OrDash(browser.StartURL))
@@ -2849,6 +2862,7 @@ type BrowsersFSWriteFileInput struct {
 type BrowsersExtensionsUploadInput struct {
 	Identifier     string
 	ExtensionPaths []string
+	ExtensionNames []string
 }
 
 func (b BrowsersCmd) FSNewDirectory(ctx context.Context, in BrowsersFSNewDirInput) error {
@@ -3185,10 +3199,25 @@ func (b BrowsersCmd) FSWriteFile(ctx context.Context, in BrowsersFSWriteFileInpu
 	return nil
 }
 
+var browserExtensionFolderName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,255}$`)
+
 func (b BrowsersCmd) ExtensionsUpload(ctx context.Context, in BrowsersExtensionsUploadInput) error {
 	if b.browsers == nil {
 		pterm.Error.Println("browsers service not available")
 		return nil
+	}
+	if len(in.ExtensionNames) > 0 && len(in.ExtensionNames) != len(in.ExtensionPaths) {
+		return fmt.Errorf("pass one --name per extension path, in the same order, or omit --name")
+	}
+	seen := make(map[string]bool, len(in.ExtensionNames))
+	for _, name := range in.ExtensionNames {
+		if !browserExtensionFolderName.MatchString(name) || name == "." || name == ".." {
+			return fmt.Errorf("invalid extension --name %q: use 1-255 letters, digits, dots, underscores, or hyphens, excluding '.' and '..'", name)
+		}
+		if seen[name] {
+			return fmt.Errorf("duplicate extension --name %q", name)
+		}
+		seen[name] = true
 	}
 	br, err := b.browsers.Get(ctx, in.Identifier, kernel.BrowserGetParams{})
 	if err != nil {
@@ -3213,7 +3242,7 @@ func (b BrowsersCmd) ExtensionsUpload(ctx context.Context, in BrowsersExtensions
 		}
 	}()
 
-	for _, extPath := range in.ExtensionPaths {
+	for i, extPath := range in.ExtensionPaths {
 		info, err := os.Stat(extPath)
 		if err != nil {
 			pterm.Error.Printf("Failed to stat %s: %v\n", extPath, err)
@@ -3224,15 +3253,19 @@ func (b BrowsersCmd) ExtensionsUpload(ctx context.Context, in BrowsersExtensions
 			return nil
 		}
 
-		extName := generateRandomExtensionName()
-		tempZipPath := filepath.Join(os.TempDir(), fmt.Sprintf("kernel-ext-%s.zip", extName))
+		randomName := generateRandomExtensionName()
+		extName := randomName
+		if len(in.ExtensionNames) > 0 {
+			extName = in.ExtensionNames[i]
+		}
+		tempZipPath := filepath.Join(os.TempDir(), fmt.Sprintf("kernel-ext-%s.zip", randomName))
+		tempZipFiles = append(tempZipFiles, tempZipPath)
 
 		pterm.Info.Printf("Zipping %s as %s...\n", extPath, extName)
 		if err := util.ZipDirectory(extPath, tempZipPath, nil); err != nil {
 			pterm.Error.Printf("Failed to zip %s: %v\n", extPath, err)
 			return nil
 		}
-		tempZipFiles = append(tempZipFiles, tempZipPath)
 
 		zipFile, err := os.Open(tempZipPath)
 		if err != nil {
@@ -3255,9 +3288,9 @@ func (b BrowsersCmd) ExtensionsUpload(ctx context.Context, in BrowsersExtensions
 	}
 
 	if len(extensions) == 1 {
-		pterm.Success.Println("Successfully uploaded 1 extension and restarted Chromium")
+		pterm.Success.Println("Successfully uploaded 1 extension")
 	} else {
-		pterm.Success.Printf("Successfully uploaded %d extensions and restarted Chromium\n", len(extensions))
+		pterm.Success.Printf("Successfully uploaded %d extensions\n", len(extensions))
 	}
 	return nil
 }
@@ -3283,9 +3316,18 @@ var browsersCmd = &cobra.Command{
 
 var browsersListCmd = &cobra.Command{
 	Use:   "list",
-	Short: "List running browsers",
-	RunE:  runBrowsersList,
+	Short: "List browser sessions",
+	Long: `List browser sessions. By default, only active sessions are listed.
+
+With --status=deleted or --status=all, --query and --tag only match sessions
+created in the last 24 hours, including active sessions with --status=all.
+Use --status=active to search all active sessions.`,
+	RunE: runBrowsersList,
 }
+
+const browserProfileStorageLoadHelp = `Loading a profile from the organization's own storage bucket returns
+409 profile_storage_unavailable if storage is paused or unreachable, or if the
+object lacks a profile archive header or is larger than 4 GiB.`
 
 var browsersCreateCmd = &cobra.Command{
 	Use:   "create",
@@ -3294,11 +3336,14 @@ var browsersCreateCmd = &cobra.Command{
 
 The host platform defaults to Linux. --platform-os controls the operating system
 that runs the browser, while --fingerprint-os only changes what a Linux browser
-reports to websites. macOS browsers are not available yet; requests currently
-return platform_unavailable. When available, macOS browsers are headful, run only
-in us-east, and cannot use memory, GPU, video memory, profiles, location overrides,
-or fingerprint overrides. Incompatible requests return unsupported_configuration
-and identify the offending fields.`,
+reports to websites. macOS browsers are headful and run only in us-east. Requests
+can return 503 platform_unavailable when no macOS capacity is configured.
+On macOS, --headless=true, --memory, --gpu, --video-memory, --profile-id,
+--profile-name, --fingerprint-os, and a region other than us-east return
+400 unsupported_configuration and list the offending fields. --locale and
+--timezone overrides do not change placement.
+
+` + browserProfileStorageLoadHelp,
 	RunE: runBrowsersCreate,
 }
 
@@ -3379,7 +3424,13 @@ A 409 can mean the browser is no longer running (browser_not_active), a pooled b
 was released or reacquired (browser_lease_changed), or it is briefly busy (browser_busy).
 Retry only browser_busy, or resolve the current pooled-browser lease before making a new
 explicit save. The command doesn't retry on its own; if it is interrupted, the save may
-still finish, so check the profile before saving again.`,
+still finish, so check the profile before saving again.
+
+This command cannot save to a profile in the organization's own storage bucket
+(400 unsupported_profile_storage). Instead, load that profile with --save-changes
+so changes are saved at the end of the session. Saving to a new profile that would
+use that bucket returns the same 400, or 409 profile_storage_unavailable if that
+storage is paused.`,
 	Args: cobra.ExactArgs(1),
 	RunE: runBrowsersSaveProfile,
 }
@@ -3392,6 +3443,7 @@ var browsersUpdateCmd = &cobra.Command{
 Supported operations:
   - Select a proxy by ID or name (--proxy-id or --proxy-name)
   - Change proxy egress mode (--proxy-mode=direct or --proxy-mode=default)
+  - Enable or disable automatic CAPTCHA solving in a stealth browser (--captcha-solver or --captcha-solver=false)
   - Load a profile into a session that doesn't have one (--profile-id or --profile-name)
   - Change viewport dimensions (--viewport)
   - Force viewport resize during active live view or recording (--force with --viewport)
@@ -3402,6 +3454,8 @@ Supported operations:
   - Replace or remove the egress allowlist (--allowed-host or --clear-allowed-hosts)
 
 Notes:
+  - --captcha-solver applies immediately without restarting the browser or interrupting the current page.
+    Omit it to leave the solver unchanged.
   - Profiles can only be loaded into sessions that don't already have a profile.
   - --start-url navigation is best-effort: the update succeeds even if the page fails to load.
   - --start-url combined with --profile-id/--profile-name overrides the profile's restored tabs.
@@ -3426,7 +3480,9 @@ Notes:
     Supported on leased pooled browsers: the pool's allowlist is restored before reuse, or the
     browser is destroyed if it cannot be safely restored. If the update fails, retry it: the
     new list may already apply to some requests.
-  - Allowlists filter Kernel-managed egress only, not all browser VM traffic.`,
+  - Allowlists filter Kernel-managed egress only, not all browser VM traffic.
+
+` + browserProfileStorageLoadHelp,
 	Args: func(cmd *cobra.Command, args []string) error {
 		if len(args) == 0 {
 			return fmt.Errorf("missing required argument: browser ID or name\n\nUsage: kernel browsers update <id-or-name> [flags]")
@@ -3478,12 +3534,13 @@ func init() {
 	browsersUpdateCmd.Flags().String("proxy-mode", "", "Proxy egress mode instead of a selected proxy: 'direct' for no proxy, or 'default' for Kernel's default stealth proxy when CAPTCHA solving is enabled and direct egress otherwise")
 	browsersUpdateCmd.Flags().Bool("clear-proxy", false, "Drop the selected proxy and restore default egress (same as --proxy-mode=default): Kernel's default stealth proxy with CAPTCHA solving, direct otherwise")
 	browsersUpdateCmd.Flags().Bool("disable-default-proxy", false, "Connect directly instead of through the default stealth proxy (same as --proxy-mode=direct); CAPTCHA solving remains enabled; use --disable-default-proxy=false to restore default egress")
+	browsersUpdateCmd.Flags().Bool("captcha-solver", false, "Enable or disable the CAPTCHA solver immediately (stealth browsers only); use --captcha-solver=false to disable, or omit to leave unchanged")
 	browsersUpdateCmd.Flags().String("profile-id", "", "Profile ID to load into the browser session (mutually exclusive with --profile-name)")
 	browsersUpdateCmd.Flags().String("profile-name", "", "Profile name to load into the browser session (mutually exclusive with --profile-id)")
 	browsersUpdateCmd.Flags().Bool("save-changes", false, "If set, save changes back to the profile when the session ends")
 	browsersUpdateCmd.Flags().String("viewport", "", "Browser viewport WIDTHxHEIGHT[@RATE] (positive dimensions; headful browsers require width and height of at least 64)")
 	browsersUpdateCmd.Flags().Bool("force", false, "Force viewport resize even when a live view or recording/replay is active")
-	browsersUpdateCmd.Flags().String("telemetry", "", "Update telemetry: --telemetry=all (reset to default set), --telemetry=off (disable), or --telemetry=console,network (merge those categories into the current selection)")
+	browsersUpdateCmd.Flags().String("telemetry", "", "Update telemetry: --telemetry=all (reset to default set), --telemetry=off (disable), or merge a comma-separated category list into the current selection. "+telemetryCategoryFlagHelp)
 	browsersUpdateCmd.Flags().String("telemetry-cdp-exclude", "", "Leave the named CDP methods out of control telemetry's cdp_command events, comma-separated (e.g. Input.dispatchMouseEvent,Page.captureScreenshot); --telemetry-cdp-exclude=none clears the list. Excluded commands are still relayed to the browser, they just produce no event")
 	browsersUpdateCmd.Flags().String("name", "", "Set a new unique name for the browser session (mutually exclusive with --clear-name)")
 	browsersUpdateCmd.Flags().Bool("clear-name", false, "Clear the browser session name")
@@ -3653,7 +3710,16 @@ func init() {
 
 	// extensions
 	extensionsRoot := &cobra.Command{Use: "extensions", Short: "Add browser extensions to a running instance"}
-	extensionsUpload := &cobra.Command{Use: "upload <id> <extension-path>...", Short: "Upload one or more unpacked extensions and restart Chromium", Args: cobra.MinimumNArgs(2), RunE: runBrowsersExtensionsUpload}
+	extensionsUpload := &cobra.Command{
+		Use:   "upload <id> <extension-path>...",
+		Short: "Upload one or more unpacked extensions to a browser",
+		Long: `Upload and activate one or more unpacked Chromium extensions. Each directory
+must contain manifest.json. Chromium may restart if live activation fails or
+enterprise policy requires it.`,
+		Args: cobra.MinimumNArgs(2),
+		RunE: runBrowsersExtensionsUpload,
+	}
+	extensionsUpload.Flags().StringArray("name", nil, "Folder name under /home/kernel/extensions (1-255 letters, digits, dots, underscores, or hyphens); repeat once per path in order, or omit to generate names")
 	extensionsRoot.AddCommand(extensionsUpload)
 	browsersCmd.AddCommand(extensionsRoot)
 
@@ -3783,7 +3849,7 @@ unrestricted code execution inside the browser VM and is not sandboxed.`,
 	browsersCreateCmd.Flags().String("memory", "", "Memory for a non-GPU browser session. Headless: '1GiB' (default), '2GiB' or '4GiB'. Headful: '8GiB' (default) or '16GiB'")
 	browsersCreateCmd.Flags().String("video-memory", "", "Video memory (VRAM) for a GPU browser session (requires --gpu): '3GiB' (default, 4 vCPU/6GiB memory) or '6GiB' (8 vCPU/12GiB memory)")
 	browsersCreateCmd.Flags().String("fingerprint-os", "", "Closed beta browser fingerprint OS override: linux or macos. Contact Kernel to enable; requires --captcha-solver=true, --headless=false, --gpu=false, and default memory")
-	browsersCreateCmd.Flags().String("platform-os", "", "Browser host operating system: linux (default) or macos; see command help for macOS availability and restrictions")
+	browsersCreateCmd.Flags().String("platform-os", "", "Browser host operating system: linux (default) or macos (headful, us-east only, subject to capacity); see command help for restrictions")
 	browsersCreateCmd.Flags().String("invocation-id", "", "Associate the browser session with an invocation")
 	browsersCreateCmd.Flags().Bool("kiosk", false, "Launch browser in kiosk mode")
 	browsersCreateCmd.Flags().IntP("timeout", "t", 60, "Timeout in seconds for the browser session")
@@ -3807,7 +3873,7 @@ unrestricted code execution inside the browser VM and is not sandboxed.`,
 	browsersCreateCmd.Flags().StringArray("vault", nil, "Vault ID or name to attach for credential/card fill at creation (repeatable, max 20; incompatible with pools; see vaults --help)")
 	browsersCreateCmd.Flags().String("pool-id", "", "Browser pool ID to acquire from (mutually exclusive with --pool-name)")
 	browsersCreateCmd.Flags().String("pool-name", "", "Browser pool name to acquire from (mutually exclusive with --pool-id)")
-	browsersCreateCmd.Flags().String("telemetry", "", "Configure telemetry (opt-in): --telemetry=all (default set), --telemetry=off (disable), or --telemetry=console,network (capture exactly those categories)")
+	browsersCreateCmd.Flags().String("telemetry", "", "Configure telemetry (opt-in): --telemetry=all (default set), --telemetry=off (disable), or a comma-separated category list that overrides the default set. "+telemetryCategoryFlagHelp)
 	browsersCreateCmd.Flags().String("telemetry-cdp-exclude", "", "Leave the named CDP methods out of control telemetry's cdp_command events, comma-separated (e.g. Input.dispatchMouseEvent,Page.captureScreenshot); --telemetry-cdp-exclude=none clears the list. Excluded commands are still relayed to the browser, they just produce no event")
 	browsersCreateCmd.Flags().String("telemetry-export-otlp", "", "Export captured telemetry over OTLP to one of the org's configured destinations, by ID or name; --telemetry-export-otlp=off disables export. Implies --telemetry=all when --telemetry is not set, since export requires capture")
 	browsersCreateCmd.Flags().String("telemetry-storage", "", "Whether to persist captured telemetry to Kernel storage: on (default) or off. Turning storage off requires --telemetry-export-otlp=<destination> in the same command, so events are only available on the live stream and through the export; it cannot be changed after the browser is created")
@@ -3825,7 +3891,12 @@ unrestricted code execution inside the browser VM and is not sandboxed.`,
 		Long: `Execute HTTP requests through Chrome's network stack, inheriting the
 browser's TLS fingerprint, cookies, proxy configuration, and headers.
 Works like curl but requests go through the browser session. Redirects are
-followed automatically by Chromium.`,
+followed automatically by Chromium.
+
+By default, the response body is streamed as raw bytes. Pass
+--response-encoding=utf8 or --response-encoding=base64 to request an encoded
+body from the API. This mode accepts one value per request header and a
+--max-time of 1 to 60 seconds.`,
 		Args: cobra.ExactArgs(2),
 		RunE: runBrowsersCurl,
 	}
@@ -3834,6 +3905,7 @@ followed automatically by Chromium.`,
 	curlCmd.Flags().StringP("data", "d", "", "Request body")
 	curlCmd.Flags().String("data-file", "", "Read request body from file")
 	curlCmd.Flags().Float64("max-time", 30, "Maximum time allowed for the request in seconds")
+	curlCmd.Flags().String("response-encoding", "", "Response body encoding: utf8 or base64 (default: raw bytes)")
 	curlCmd.Flags().StringP("output", "o", "", "Write response body to file")
 	curlCmd.Flags().BoolP("head", "I", false, "Fetch headers only")
 	curlCmd.Flags().BoolP("include", "i", false, "Include response headers in output")
@@ -4214,6 +4286,7 @@ func runBrowsersUpdate(cmd *cobra.Command, args []string) error {
 	proxyMode, _ := cmd.Flags().GetString("proxy-mode")
 	clearProxy, _ := cmd.Flags().GetBool("clear-proxy")
 	disableDefaultProxy, _ := cmd.Flags().GetBool("disable-default-proxy")
+	captchaSolver, _ := cmd.Flags().GetBool("captcha-solver")
 	profileID, _ := cmd.Flags().GetString("profile-id")
 	profileName, _ := cmd.Flags().GetString("profile-name")
 	saveChanges, _ := cmd.Flags().GetBool("save-changes")
@@ -4244,6 +4317,7 @@ func runBrowsersUpdate(cmd *cobra.Command, args []string) error {
 		ProxyMode:                 proxyMode,
 		ClearProxy:                clearProxy,
 		DisableDefaultProxy:       BoolFlag{Set: cmd.Flags().Changed("disable-default-proxy"), Value: disableDefaultProxy},
+		CaptchaSolver:             BoolFlag{Set: cmd.Flags().Changed("captcha-solver"), Value: captchaSolver},
 		ProfileID:                 profileID,
 		ProfileName:               profileName,
 		ProfileSaveChanges:        BoolFlag{Set: cmd.Flags().Changed("save-changes"), Value: saveChanges},
@@ -4615,7 +4689,8 @@ func runBrowsersExtensionsUpload(cmd *cobra.Command, args []string) error {
 	client := getKernelClient(cmd)
 	svc := client.Browsers
 	b := BrowsersCmd{browsers: &svc}
-	return b.ExtensionsUpload(cmd.Context(), BrowsersExtensionsUploadInput{Identifier: args[0], ExtensionPaths: args[1:]})
+	names, _ := cmd.Flags().GetStringArray("name")
+	return b.ExtensionsUpload(cmd.Context(), BrowsersExtensionsUploadInput{Identifier: args[0], ExtensionPaths: args[1:], ExtensionNames: names})
 }
 
 func runBrowsersComputerClickMouse(cmd *cobra.Command, args []string) error {
@@ -4813,20 +4888,21 @@ func runBrowsersComputerWriteClipboard(cmd *cobra.Command, args []string) error 
 // Curl
 
 type BrowsersCurlInput struct {
-	Identifier string
-	URL        string
-	Method     string
-	Headers    []string
-	Data       string
-	DataFile   string
-	MaxTime    time.Duration
-	OutputFile string
-	Head       bool
-	Include    bool
-	DumpHeader string
-	WriteOut   string
-	Fail       bool
-	Silent     bool
+	Identifier       string
+	URL              string
+	Method           string
+	Headers          []string
+	Data             string
+	DataFile         string
+	MaxTime          time.Duration
+	ResponseEncoding string
+	OutputFile       string
+	Head             bool
+	Include          bool
+	DumpHeader       string
+	WriteOut         string
+	Fail             bool
+	Silent           bool
 }
 
 // silentExitError gives a nonzero exit status for a failure whose result has
@@ -4953,42 +5029,24 @@ func (b BrowsersCmd) Curl(ctx context.Context, in BrowsersCurlInput) error {
 	}
 	include := in.Include || in.Head
 
-	var bodyReader io.Reader
-	if body != "" {
-		bodyReader = strings.NewReader(body)
-	}
-
-	// Seed the SDK's browser route cache before constructing the raw curl client.
-	if _, err := b.browsers.Get(ctx, in.Identifier, kernel.BrowserGetParams{}); err != nil {
-		return curlError(in, util.CleanedUpSdkError{Err: err})
-	}
-
-	httpClient, err := b.browsers.HTTPClient(in.Identifier)
-	if err != nil {
-		return curlError(in, util.CleanedUpSdkError{Err: err})
-	}
-	if in.MaxTime > 0 {
-		httpClient.Timeout = in.MaxTime
-	}
-
-	req, err := http.NewRequestWithContext(ctx, method, in.URL, bodyReader)
-	if err != nil {
-		return curlError(in, fmt.Errorf("creating request: %w", err))
-	}
-	headers := parseCurlHeaders(in.Headers)
-	for key, values := range headers {
-		for _, value := range values {
-			req.Header.Add(key, value)
+	var resp *http.Response
+	var start time.Time
+	if in.ResponseEncoding != "" {
+		start = time.Now()
+		resp, err = b.encodedCurl(ctx, in, method, body)
+		if err != nil {
+			return curlError(in, err)
 		}
-	}
-	if body != "" && !hasCurlHeader(headers, "Content-Type") {
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	}
-
-	start := time.Now()
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return curlError(in, fmt.Errorf("request failed: %w", err))
+	} else {
+		client, req, err := b.rawCurlRequest(ctx, in, method, body)
+		if err != nil {
+			return curlError(in, err)
+		}
+		start = time.Now()
+		resp, err = client.Do(req)
+		if err != nil {
+			return curlError(in, fmt.Errorf("request failed: %w", err))
+		}
 	}
 	defer resp.Body.Close()
 
@@ -5048,8 +5106,96 @@ func (b BrowsersCmd) Curl(ctx context.Context, in BrowsersCurlInput) error {
 	return nil
 }
 
+func (b BrowsersCmd) rawCurlRequest(ctx context.Context, in BrowsersCurlInput, method, body string) (*http.Client, *http.Request, error) {
+	// Seed the SDK's browser route cache before constructing the raw curl client.
+	if _, err := b.browsers.Get(ctx, in.Identifier, kernel.BrowserGetParams{}); err != nil {
+		return nil, nil, util.CleanedUpSdkError{Err: err}
+	}
+	client, err := b.browsers.HTTPClient(in.Identifier)
+	if err != nil {
+		return nil, nil, util.CleanedUpSdkError{Err: err}
+	}
+	if in.MaxTime > 0 {
+		client.Timeout = in.MaxTime
+	}
+
+	var bodyReader io.Reader
+	if body != "" {
+		bodyReader = strings.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, in.URL, bodyReader)
+	if err != nil {
+		return nil, nil, fmt.Errorf("creating request: %w", err)
+	}
+	for key, values := range parseCurlHeaders(in.Headers) {
+		for _, value := range values {
+			req.Header.Add(key, value)
+		}
+	}
+	if body != "" && !hasCurlHeader(req.Header, "Content-Type") {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	return client, req, nil
+}
+
+func (b BrowsersCmd) encodedCurl(ctx context.Context, in BrowsersCurlInput, method, body string) (*http.Response, error) {
+	encoding := kernel.BrowserCurlParamsResponseEncoding(in.ResponseEncoding)
+	switch encoding {
+	case kernel.BrowserCurlParamsResponseEncodingUtf8, kernel.BrowserCurlParamsResponseEncodingBase64:
+	default:
+		return nil, fmt.Errorf("--response-encoding must be utf8 or base64")
+	}
+	params := kernel.BrowserCurlParams{
+		URL:              in.URL,
+		Method:           kernel.BrowserCurlParamsMethod(method),
+		ResponseEncoding: encoding,
+		Headers:          make(map[string]string),
+	}
+	if in.MaxTime != 0 {
+		if in.MaxTime < time.Second || in.MaxTime > time.Minute {
+			return nil, fmt.Errorf("--max-time must be between 1 and 60 seconds with --response-encoding")
+		}
+		params.TimeoutMs = kernel.Int(in.MaxTime.Milliseconds())
+	}
+	headers := parseCurlHeaders(in.Headers)
+	for key, values := range headers {
+		if len(values) != 1 {
+			return nil, fmt.Errorf("--response-encoding only supports one value per request header")
+		}
+		params.Headers[key] = values[0]
+	}
+	if body != "" {
+		params.Body = kernel.String(body)
+		if !hasCurlHeader(headers, "Content-Type") {
+			params.Headers["Content-Type"] = "application/x-www-form-urlencoded"
+		}
+	}
+
+	res, err := b.browsers.Curl(ctx, in.Identifier, params, option.WithMaxRetries(0))
+	if err != nil {
+		return nil, util.CleanedUpSdkError{Err: err}
+	}
+	if res == nil || res.Status < 100 || res.Status > 999 {
+		return nil, fmt.Errorf("invalid encoded browser response: missing target HTTP status")
+	}
+	// The API does not report the target's HTTP protocol version.
+	status := strconv.FormatInt(res.Status, 10)
+	if reason := http.StatusText(int(res.Status)); reason != "" {
+		status += " " + reason
+	}
+	return &http.Response{
+		Status:     status,
+		StatusCode: int(res.Status),
+		Header:     http.Header(res.Headers),
+		Body:       io.NopCloser(strings.NewReader(res.Body)),
+	}, nil
+}
+
 func writeCurlResponseHeaders(w io.Writer, resp *http.Response) {
-	fmt.Fprintf(w, "%s %s\r\n", resp.Proto, resp.Status)
+	if resp.Proto != "" {
+		fmt.Fprint(w, resp.Proto+" ")
+	}
+	fmt.Fprint(w, resp.Status+"\r\n")
 	for key, vals := range resp.Header {
 		for _, value := range vals {
 			fmt.Fprintf(w, "%s: %s\r\n", key, value)
@@ -5067,6 +5213,7 @@ func runBrowsersCurl(cmd *cobra.Command, args []string) error {
 	data, _ := cmd.Flags().GetString("data")
 	dataFile, _ := cmd.Flags().GetString("data-file")
 	maxTime, _ := cmd.Flags().GetFloat64("max-time")
+	responseEncoding, _ := cmd.Flags().GetString("response-encoding")
 	outputFile, _ := cmd.Flags().GetString("output")
 	head, _ := cmd.Flags().GetBool("head")
 	include, _ := cmd.Flags().GetBool("include")
@@ -5077,20 +5224,21 @@ func runBrowsersCurl(cmd *cobra.Command, args []string) error {
 
 	b := BrowsersCmd{browsers: &svc}
 	return b.Curl(cmd.Context(), BrowsersCurlInput{
-		Identifier: args[0],
-		URL:        args[1],
-		Method:     method,
-		Headers:    headers,
-		Data:       data,
-		DataFile:   dataFile,
-		MaxTime:    time.Duration(maxTime * float64(time.Second)),
-		OutputFile: outputFile,
-		Head:       head,
-		Include:    include,
-		DumpHeader: dumpHeader,
-		WriteOut:   writeOut,
-		Fail:       fail,
-		Silent:     silent,
+		Identifier:       args[0],
+		URL:              args[1],
+		Method:           method,
+		Headers:          headers,
+		Data:             data,
+		DataFile:         dataFile,
+		MaxTime:          time.Duration(maxTime * float64(time.Second)),
+		ResponseEncoding: responseEncoding,
+		OutputFile:       outputFile,
+		Head:             head,
+		Include:          include,
+		DumpHeader:       dumpHeader,
+		WriteOut:         writeOut,
+		Fail:             fail,
+		Silent:           silent,
 	})
 }
 

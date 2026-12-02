@@ -420,8 +420,12 @@ var profilesGetCmd = &cobra.Command{
 var profilesCreateCmd = &cobra.Command{
 	Use:   "create",
 	Short: "Create a new profile",
-	Args:  cobra.NoArgs,
-	RunE:  runProfilesCreate,
+	Long: `Create a browser profile for loading state into future sessions.
+
+Returns 409 profile_storage_unavailable if the profile would be stored in the
+organization's own storage bucket and that storage is paused.`,
+	Args: cobra.NoArgs,
+	RunE: runProfilesCreate,
 }
 
 var profilesUpdateCmd = &cobra.Command{
@@ -442,9 +446,18 @@ var profilesDeleteCmd = &cobra.Command{
 var profilesDownloadCmd = &cobra.Command{
 	Use:   "download <id-or-name> --to <dir>",
 	Short: "Download a profile and extract it to a directory",
-	Long:  "Download a profile and extract its user-data tar archive into the directory given by --to. The directory is created if it does not exist. Archives are zstd-compressed by default; pass --format tar to have the server decompress them during download.",
-	Args:  cobra.ExactArgs(1),
-	RunE:  runProfilesDownload,
+	Long: `Download a profile and extract its user-data tar archive into the directory given
+by --to. The directory is created if it does not exist. Archives are zstd-compressed
+by default; pass --format tar to have the server decompress them during download.
+Legacy profiles are returned as JSON by the API, not as extractable tar archives.
+
+For a profile stored in the organization's own storage bucket, the API returns
+409 profile_storage_unavailable if storage is paused or unreachable, or if the
+object lacks a profile archive header or is larger than 512 MiB. With --format tar,
+it also returns this error if the archive cannot be decompressed. Without
+--format tar, the server returns the archive as stored.`,
+	Args: cobra.ExactArgs(1),
+	RunE: runProfilesDownload,
 }
 
 func init() {

@@ -1,12 +1,9 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"mime/multipart"
-	"net/textproto"
 	"os"
 	"path/filepath"
 	"strings"
@@ -52,28 +49,51 @@ var deployHistoryCmd = &cobra.Command{
 	RunE:  runDeployHistory,
 }
 
+const deployRuntimePolicyHelp = `Use --runtime-policy with a JSON policy to set permissions for the API key injected
+into each invocation. This requires scoped deployments to be enabled. Grants must
+stay within the deployment's project and, if your credential has a policy, within
+its permissions. Use exact action names and existing IDs when naming specific
+resources. For runtime callbacks, include an invocations:write statement on
+projects/<project-id>/*. This grant is not added automatically. Do not include
+api_keys:issue_beyond_expiry.
+
+If you omit --runtime-policy and your credential has a policy, the runtime key gets
+project-wide invocations:write and any of browsers:create, browsers:use, and
+browsers:delete that the caller holds, also project-wide. For callback-only access,
+pass a policy with just the invocations:write grant. If your credential has no
+policy, omitting --runtime-policy keeps an unrestricted runtime key.
+The policy outlives the deploying credential. Each invocation gets a fresh key
+valid for 65 minutes from issuance. Scoped invokers must have permissions that
+cover the runtime policy.`
+
 var deployCmd = &cobra.Command{
 	Use:   "deploy <entrypoint>",
 	Short: "Deploy a Kernel application",
+	Long:  "Deploy a Kernel application from a local entrypoint.\n\n" + deployRuntimePolicyHelp,
 	Args:  cobra.ExactArgs(1),
 	RunE:  runDeploy,
 }
 
-// deployGithubCmd deploys directly from a GitHub repository via the SDK Source flow
 var deployGithubCmd = &cobra.Command{
 	Use:   "github",
 	Short: "Deploy from a GitHub repository",
+	Long:  "Deploy a Kernel application from a GitHub repository.\n\n" + deployRuntimePolicyHelp,
 	Args:  cobra.NoArgs,
 	RunE:  runDeployGithub,
 }
 
+func addDeployFlags(cmd *cobra.Command, defaultRegion string) {
+	cmd.Flags().String("version", "latest", "Specify a version for the app (default: latest)")
+	cmd.Flags().Bool("force", false, "Allow overwrite of an existing version with the same name")
+	cmd.Flags().String("region", defaultRegion, "Deployment region (currently only aws.us-east-1a)")
+	cmd.Flags().StringArrayP("env", "e", []string{}, "Set environment variables (e.g., KEY=value). May be specified multiple times")
+	cmd.Flags().StringArray("env-file", []string{}, "Read environment variables from a file (.env format). May be specified multiple times")
+	cmd.Flags().StringP("output", "o", "", "Output format: json for JSONL streaming output")
+	cmd.Flags().String("runtime-policy", "", "JSON allow policy for each invocation's injected API key (requires scoped deployments; see command help)")
+}
+
 func init() {
-	deployCmd.Flags().String("version", "latest", "Specify a version for the app (default: latest)")
-	deployCmd.Flags().Bool("force", false, "Allow overwrite of an existing version with the same name")
-	deployCmd.Flags().String("region", "", "Deployment region (currently only aws.us-east-1a)")
-	deployCmd.Flags().StringArrayP("env", "e", []string{}, "Set environment variables (e.g., KEY=value). May be specified multiple times")
-	deployCmd.Flags().StringArray("env-file", []string{}, "Read environment variables from a file (.env format). May be specified multiple times")
-	deployCmd.Flags().StringP("output", "o", "", "Output format: json for JSONL streaming output")
+	addDeployFlags(deployCmd, "")
 
 	// Subcommands under deploy
 	addJSONOutputFlag(deployGetCmd)
@@ -101,7 +121,7 @@ func init() {
 	deployGithubCmd.Flags().String("entrypoint", "", "Entrypoint within the repo/path (e.g., src/index.ts)")
 	deployGithubCmd.Flags().String("path", "", "Optional subdirectory within the repo (e.g., apps/api)")
 	deployGithubCmd.Flags().String("github-token", "", "GitHub token for private repositories (PAT or installation access token)")
-	deployGithubCmd.Flags().String("region", "aws.us-east-1a", "Deployment region (currently only aws.us-east-1a)")
+	addDeployFlags(deployGithubCmd, string(kernel.DeploymentNewParamsRegionAwsUsEast1a))
 	_ = deployGithubCmd.MarkFlagRequired("url")
 	_ = deployGithubCmd.MarkFlagRequired("ref")
 	_ = deployGithubCmd.MarkFlagRequired("entrypoint")
@@ -123,134 +143,111 @@ func warnReservedEnvVars(envVars map[string]string) {
 	}
 }
 
+func deploymentParamsFromFlags(cmd *cobra.Command) (kernel.DeploymentNewParams, error) {
+	version, _ := cmd.Flags().GetString("version")
+	if version == "" {
+		version = "latest"
+	}
+	force, _ := cmd.Flags().GetBool("force")
+	region, _ := cmd.Flags().GetString("region")
+	params := kernel.DeploymentNewParams{
+		Version: kernel.Opt(version),
+		Force:   kernel.Opt(force),
+		EnvVars: make(map[string]string),
+	}
+	if region != "" {
+		if region != string(kernel.DeploymentNewParamsRegionAwsUsEast1a) {
+			return params, fmt.Errorf("invalid --region value: %s (must be %s)", region, kernel.DeploymentNewParamsRegionAwsUsEast1a)
+		}
+		params.Region = kernel.DeploymentNewParamsRegionAwsUsEast1a
+	}
+	if cmd.Flags().Changed("runtime-policy") {
+		raw, _ := cmd.Flags().GetString("runtime-policy")
+		policy, err := parseAPIKeyPolicy[kernel.DeploymentNewParamsRuntimePolicy](raw, "runtime-policy")
+		if err != nil {
+			return params, err
+		}
+		params.RuntimePolicy = policy
+	}
+
+	envPairs, _ := cmd.Flags().GetStringArray("env")
+	envFiles, _ := cmd.Flags().GetStringArray("env-file")
+	// Load files first so explicit --env entries take precedence.
+	for _, envFile := range envFiles {
+		fileVars, err := godotenv.Read(envFile)
+		if err != nil {
+			return params, fmt.Errorf("failed to read env file %s: %w", envFile, err)
+		}
+		for k, v := range fileVars {
+			params.EnvVars[k] = v
+		}
+	}
+	for _, kv := range envPairs {
+		key, value, ok := strings.Cut(kv, "=")
+		if !ok {
+			return params, fmt.Errorf("invalid env variable format: %s (expected KEY=value)", kv)
+		}
+		params.EnvVars[key] = value
+	}
+	return params, nil
+}
+
 func runDeployGithub(cmd *cobra.Command, args []string) error {
 	client := getKernelClient(cmd)
+	output, _ := cmd.Flags().GetString("output")
+	if err := validateJSONOutput(output); err != nil {
+		return err
+	}
+	params, err := deploymentParamsFromFlags(cmd)
+	if err != nil {
+		return err
+	}
 
+	if params.Region == "" {
+		params.Region = kernel.DeploymentNewParamsRegionAwsUsEast1a
+	}
 	repoURL, _ := cmd.Flags().GetString("url")
 	ref, _ := cmd.Flags().GetString("ref")
 	entrypoint, _ := cmd.Flags().GetString("entrypoint")
 	subpath, _ := cmd.Flags().GetString("path")
 	ghToken, _ := cmd.Flags().GetString("github-token")
-	region, _ := cmd.Flags().GetString("region")
-
-	version, _ := cmd.Flags().GetString("version")
-	force, _ := cmd.Flags().GetBool("force")
-	output, _ := cmd.Flags().GetString("output")
-
-	if err := validateJSONOutput(output); err != nil {
-		return err
+	params.Source = kernel.DeploymentNewParamsSource{
+		Type:       "github",
+		URL:        repoURL,
+		Ref:        ref,
+		Entrypoint: entrypoint,
 	}
-
-	// Collect env vars similar to runDeploy
-	envPairs, _ := cmd.Flags().GetStringArray("env")
-	envFiles, _ := cmd.Flags().GetStringArray("env-file")
-
-	envVars := make(map[string]string)
-	// Load from files first
-	for _, envFile := range envFiles {
-		fileVars, err := godotenv.Read(envFile)
-		if err != nil {
-			return fmt.Errorf("failed to read env file %s: %w", envFile, err)
-		}
-		for k, v := range fileVars {
-			envVars[k] = v
-		}
+	if strings.TrimSpace(subpath) != "" {
+		params.Source.Path = kernel.String(subpath)
 	}
-	// Override with --env
-	for _, kv := range envPairs {
-		parts := strings.SplitN(kv, "=", 2)
-		if len(parts) != 2 {
-			return fmt.Errorf("invalid env variable format: %s (expected KEY=value)", kv)
-		}
-		envVars[parts[0]] = parts[1]
+	if strings.TrimSpace(ghToken) != "" {
+		params.Source.Auth = kernel.DeploymentNewParamsSourceAuth{Method: "github_token", Token: ghToken}
 	}
 
 	if output != "json" {
-		warnReservedEnvVars(envVars)
-	}
-
-	// Build the multipart request body directly for source-based deploy
-
-	if output != "json" {
+		warnReservedEnvVars(params.EnvVars)
 		pterm.Info.Println("Deploying from GitHub source...")
 	}
 	startTime := time.Now()
-
-	// Manually POST multipart with a JSON 'source' field to match backend expectations
-	if region == "" {
-		region = string(kernel.DeploymentNewParamsRegionAwsUsEast1a)
+	resp, err := client.Deployments.New(cmd.Context(), params, option.WithMaxRetries(0))
+	if err != nil {
+		return util.CleanedUpSdkError{Err: err}
 	}
-	if region != string(kernel.DeploymentNewParamsRegionAwsUsEast1a) {
-		return fmt.Errorf("invalid --region value: %s (must be %s)", region, kernel.DeploymentNewParamsRegionAwsUsEast1a)
-	}
-
-	var body bytes.Buffer
-	mw := multipart.NewWriter(&body)
-	// regular fields
-	_ = mw.WriteField("version", version)
-	_ = mw.WriteField("region", region)
-	if force {
-		_ = mw.WriteField("force", "true")
-	} else {
-		_ = mw.WriteField("force", "false")
-	}
-	// env vars as env_vars[KEY]
-	for k, v := range envVars {
-		_ = mw.WriteField(fmt.Sprintf("env_vars[%s]", k), v)
-	}
-	// source as application/json part
-	sourcePayload := map[string]any{
-		"type":       "github",
-		"url":        repoURL,
-		"ref":        ref,
-		"entrypoint": entrypoint,
-	}
-	if strings.TrimSpace(subpath) != "" {
-		sourcePayload["path"] = subpath
-	}
-	if strings.TrimSpace(ghToken) != "" {
-		// Add auth only when token is provided to support private repositories
-		sourcePayload["auth"] = map[string]any{
-			"method": "github_token",
-			"token":  ghToken,
-		}
-	}
-	srcJSON, _ := json.Marshal(sourcePayload)
-	hdr := textproto.MIMEHeader{}
-	hdr.Set("Content-Disposition", "form-data; name=\"source\"")
-	hdr.Set("Content-Type", "application/json")
-	part, _ := mw.CreatePart(hdr)
-	_, _ = part.Write(srcJSON)
-	_ = mw.Close()
-
-	var depCreated struct {
-		ID string `json:"id"`
-	}
-	if err := client.Post(cmd.Context(), "deployments", nil, &depCreated,
-		option.WithRequestBody(mw.FormDataContentType(), &body),
-		option.WithMaxRetries(0),
-	); err != nil {
-		return fmt.Errorf("post deployments: %w", err)
-	}
-
-	return followDeployment(cmd.Context(), client, depCreated.ID, startTime, output, option.WithMaxRetries(0))
+	return followDeployment(cmd.Context(), client, resp.ID, startTime, output, option.WithMaxRetries(0))
 }
 
-func runDeploy(cmd *cobra.Command, args []string) (err error) {
+func runDeploy(cmd *cobra.Command, args []string) error {
 	startTime := time.Now()
 	client := getKernelClient(cmd)
 	entrypoint := args[0]
-	version, _ := cmd.Flags().GetString("version")
-	force, _ := cmd.Flags().GetBool("force")
-	region, _ := cmd.Flags().GetString("region")
 	output, _ := cmd.Flags().GetString("output")
 
 	if err := validateJSONOutput(output); err != nil {
 		return err
 	}
-
-	if version == "" {
-		version = "latest"
+	params, err := deploymentParamsFromFlags(cmd)
+	if err != nil {
+		return err
 	}
 	resolvedEntrypoint, err := filepath.Abs(entrypoint)
 	if err != nil {
@@ -285,53 +282,12 @@ func runDeploy(cmd *cobra.Command, args []string) (err error) {
 	}
 	defer file.Close()
 
-	// Gather environment variables from --env and --env-file flags
-	envPairs, _ := cmd.Flags().GetStringArray("env")
-	envFiles, _ := cmd.Flags().GetStringArray("env-file")
-
-	envVars := make(map[string]string)
-
-	// Load from env files first so that explicit --env overrides them
-	for _, envFile := range envFiles {
-		fileVars, err := godotenv.Read(envFile)
-		if err != nil {
-			return fmt.Errorf("failed to read env file %s: %w", envFile, err)
-		}
-		for k, v := range fileVars {
-			envVars[k] = v
-		}
-	}
-
-	// Parse KEY=value pairs provided via --env
-	for _, kv := range envPairs {
-		parts := strings.SplitN(kv, "=", 2)
-		if len(parts) != 2 {
-			return fmt.Errorf("invalid env variable format: %s (expected KEY=value)", kv)
-		}
-		envVars[parts[0]] = parts[1]
-	}
-
+	params.File = file
+	params.EntrypointRelPath = kernel.String(filepath.Base(resolvedEntrypoint))
+	logger.Debug("deploying app", logger.Args("version", params.Version.Value, "force", params.Force.Value, "entrypoint", params.EntrypointRelPath.Value))
 	if output != "json" {
-		warnReservedEnvVars(envVars)
-	}
-
-	logger.Debug("deploying app", logger.Args("version", version, "force", force, "entrypoint", filepath.Base(resolvedEntrypoint)))
-	if output != "json" {
+		warnReservedEnvVars(params.EnvVars)
 		pterm.Info.Println("Deploying...")
-	}
-
-	params := kernel.DeploymentNewParams{
-		File:              file,
-		Version:           kernel.Opt(version),
-		Force:             kernel.Opt(force),
-		EntrypointRelPath: kernel.Opt(filepath.Base(resolvedEntrypoint)),
-		EnvVars:           envVars,
-	}
-	if region != "" {
-		if region != string(kernel.DeploymentNewParamsRegionAwsUsEast1a) {
-			return fmt.Errorf("invalid --region value: %s (must be %s)", region, kernel.DeploymentNewParamsRegionAwsUsEast1a)
-		}
-		params.Region = kernel.DeploymentNewParamsRegion(region)
 	}
 
 	resp, err := client.Deployments.New(cmd.Context(), params, option.WithMaxRetries(0))

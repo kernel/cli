@@ -86,29 +86,29 @@ type APIKeysDeleteInput struct {
 	SkipConfirm bool
 }
 
-func parseAPIKeyPolicy[T any](raw string) (T, error) {
+func parseAPIKeyPolicy[T any](raw, flag string) (T, error) {
 	var zero T
 	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" || !strings.HasPrefix(trimmed, "{") {
-		return zero, fmt.Errorf("--policy must be a JSON object with a statements array")
+	if !strings.HasPrefix(trimmed, "{") {
+		return zero, fmt.Errorf("--%s must be a JSON object with a statements array", flag)
 	}
 
 	var shape struct {
 		Statements []json.RawMessage `json:"statements"`
 	}
 	if err := json.Unmarshal([]byte(trimmed), &shape); err != nil {
-		return zero, fmt.Errorf("--policy must be a JSON object with a statements array: %w", err)
+		return zero, fmt.Errorf("--%s must be a JSON object with a statements array: %w", flag, err)
 	}
 	if len(shape.Statements) < 1 || len(shape.Statements) > 256 {
-		return zero, fmt.Errorf("--policy statements must contain between 1 and 256 entries")
+		return zero, fmt.Errorf("--%s statements must contain between 1 and 256 entries", flag)
 	}
 	for i, rawStatement := range shape.Statements {
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(rawStatement, &fields); err != nil || fields == nil {
-			return zero, fmt.Errorf("--policy statements[%d] must be an object", i)
+			return zero, fmt.Errorf("--%s statements[%d] must be an object", flag, i)
 		}
 		if condition, ok := fields["condition"]; ok && strings.TrimSpace(string(condition)) == "null" {
-			return zero, fmt.Errorf("--policy statements[%d].condition must be an object when present", i)
+			return zero, fmt.Errorf("--%s statements[%d].condition must be an object when present", flag, i)
 		}
 		var statement struct {
 			Action    string                      `json:"action"`
@@ -116,13 +116,13 @@ func parseAPIKeyPolicy[T any](raw string) (T, error) {
 			Condition *apiKeyPolicyConditionInput `json:"condition"`
 		}
 		if err := json.Unmarshal(rawStatement, &statement); err != nil {
-			return zero, fmt.Errorf("--policy statements[%d] must be an object: %w", i, err)
+			return zero, fmt.Errorf("--%s statements[%d] must be an object: %w", flag, i, err)
 		}
 		if strings.TrimSpace(statement.Action) == "" || strings.TrimSpace(statement.Resource) == "" {
-			return zero, fmt.Errorf("--policy statements[%d] requires non-empty action and resource", i)
+			return zero, fmt.Errorf("--%s statements[%d] requires non-empty action and resource", flag, i)
 		}
 		if statement.Condition != nil {
-			if err := validateAPIKeyPolicyCondition(i, *statement.Condition); err != nil {
+			if err := validateAPIKeyPolicyCondition(flag, i, *statement.Condition); err != nil {
 				return zero, err
 			}
 		}
@@ -130,7 +130,7 @@ func parseAPIKeyPolicy[T any](raw string) (T, error) {
 
 	var policy T
 	if err := json.Unmarshal([]byte(trimmed), &policy); err != nil {
-		return zero, fmt.Errorf("invalid --policy JSON: %w", err)
+		return zero, fmt.Errorf("invalid --%s JSON: %w", flag, err)
 	}
 	return policy, nil
 }
@@ -141,20 +141,20 @@ type apiKeyPolicyConditionInput struct {
 	Values   []string `json:"values"`
 }
 
-func validateAPIKeyPolicyCondition(statement int, condition apiKeyPolicyConditionInput) error {
+func validateAPIKeyPolicyCondition(flag string, statement int, condition apiKeyPolicyConditionInput) error {
 	if condition.Key != "source_ip" {
-		return fmt.Errorf("--policy statements[%d].condition.key must be source_ip", statement)
+		return fmt.Errorf("--%s statements[%d].condition.key must be source_ip", flag, statement)
 	}
 	if condition.Operator != "in" {
-		return fmt.Errorf("--policy statements[%d].condition.operator must be in", statement)
+		return fmt.Errorf("--%s statements[%d].condition.operator must be in", flag, statement)
 	}
 	if len(condition.Values) < 1 || len(condition.Values) > 16 {
-		return fmt.Errorf("--policy statements[%d].condition.values must contain between 1 and 16 CIDR networks", statement)
+		return fmt.Errorf("--%s statements[%d].condition.values must contain between 1 and 16 CIDR networks", flag, statement)
 	}
 	for i, value := range condition.Values {
 		ip, network, err := net.ParseCIDR(value)
 		if err != nil || !ip.Equal(network.IP) || (ip.To4() != nil && strings.Contains(value, ":")) {
-			return fmt.Errorf("--policy statements[%d].condition.values[%d] must be a canonical IPv4 or IPv6 CIDR network", statement, i)
+			return fmt.Errorf("--%s statements[%d].condition.values[%d] must be a canonical IPv4 or IPv6 CIDR network", flag, statement, i)
 		}
 	}
 	return nil
@@ -203,7 +203,7 @@ func (c APIKeysCmd) Create(ctx context.Context, in APIKeysCreateInput) error {
 		}
 	}
 	if policyProvided {
-		policy, err := parseAPIKeyPolicy[kernel.APIKeyNewParamsPolicy](in.Policy)
+		policy, err := parseAPIKeyPolicy[kernel.APIKeyNewParamsPolicy](in.Policy, "policy")
 		if err != nil {
 			return err
 		}
@@ -395,7 +395,7 @@ func (c APIKeysCmd) Update(ctx context.Context, in APIKeysUpdateInput) error {
 		params.Name = kernel.String(in.Name)
 	}
 	if policyProvided {
-		policy, err := parseAPIKeyPolicy[kernel.APIKeyUpdateParamsPolicy](in.Policy)
+		policy, err := parseAPIKeyPolicy[kernel.APIKeyUpdateParamsPolicy](in.Policy, "policy")
 		if err != nil {
 			return err
 		}
@@ -709,6 +709,13 @@ var apiKeysCmd = &cobra.Command{
 	},
 }
 
+const apiKeyPolicyActionsHelp = `In --policy, browsers:* selects all browser actions, *:delete selects all delete
+actions applicable to the resource, and *:* selects all applicable actions.
+Wildcards must replace a whole component: brow*:use and a bare * are invalid.
+The stored policy contains only the concrete actions, so it does not grant actions
+added later. List api_keys:issue_beyond_expiry explicitly if needed. Wildcard actions
+are not accepted in workload identity rules or deployment runtime policies.`
+
 var apiKeysCreateCmd = &cobra.Command{
 	Use:   "create",
 	Short: "Create a personal or service-account API key",
@@ -721,7 +728,9 @@ non-empty --policy.
 
 A policy restricts the key to its listed actions and resources. Each statement may
 include a source_ip condition whose values are CIDR networks. Requests from outside
-those networks are rejected even if the key secret is valid.`,
+those networks are rejected even if the key secret is valid.
+
+` + apiKeyPolicyActionsHelp,
 	Args: cobra.NoArgs,
 	RunE: runAPIKeysCreate,
 }
@@ -752,7 +761,9 @@ var apiKeysUpdateCmd = &cobra.Command{
 including source_ip conditions, and applies to new requests within the authorization
 cache. Requests outside allowed CIDR networks are rejected and recorded in the audit
 log with the client address. Renaming requires api_keys:write; replacing
-permissions requires api_keys:set_policy.`,
+permissions requires api_keys:set_policy.
+
+` + apiKeyPolicyActionsHelp,
 	Args: cobra.ExactArgs(1),
 	RunE: runAPIKeysUpdate,
 }
@@ -780,7 +791,7 @@ func init() {
 	apiKeysCreateCmd.Flags().String("expires-at", "", "Exact future expiry time in RFC3339 format; cannot be later than the issuing credential's expiry; mutually exclusive with --days-to-expire")
 	apiKeysCreateCmd.Flags().String("project-id", "", "Create a project-scoped API key for this project ID; required for service-account keys")
 	apiKeysCreateCmd.Flags().String("service-account-id", "", "Link the key to this organization-owned service account; requires --project-id and --policy")
-	apiKeysCreateCmd.Flags().String("policy", "", `JSON policy object; statements may include {"condition":{"key":"source_ip","operator":"in","values":["203.0.113.0/24"]}}; unlisted access is denied`)
+	apiKeysCreateCmd.Flags().String("policy", "", `JSON policy object; actions allow whole-component wildcards; statements may include {"condition":{"key":"source_ip","operator":"in","values":["203.0.113.0/24"]}}; unlisted access is denied`)
 	apiKeysCreateCmd.MarkFlagsMutuallyExclusive("days-to-expire", "expires-at")
 	_ = apiKeysCreateCmd.MarkFlagRequired("name")
 
@@ -803,7 +814,7 @@ func init() {
 
 	addJSONOutputFlag(apiKeysUpdateCmd)
 	apiKeysUpdateCmd.Flags().String("name", "", "New API key name; omit to leave unchanged")
-	apiKeysUpdateCmd.Flags().String("policy", "", "Replacement JSON policy; statements may include source_ip CIDR conditions")
+	apiKeysUpdateCmd.Flags().String("policy", "", "Replacement JSON policy; actions allow whole-component wildcards, and statements may include source_ip CIDR conditions")
 	apiKeysUpdateCmd.MarkFlagsOneRequired("name", "policy")
 
 	addJSONOutputFlag(apiKeysRotateCmd)

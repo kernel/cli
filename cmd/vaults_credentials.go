@@ -16,8 +16,8 @@ import (
 // Shared by vaults and vaults credentials help so both paths are always presented together.
 const vaultCredentialPathsHelp = `credential vaults have two sign-in paths. before creating anything:
 1. look for an existing credential with items list <vault> -o json. reuse a credential
-   whose description or requested website matches the site, and invoke only its
-   advertised operations. a different spec at an existing key returns 409.
+   whose domain, description, or requested website matches the site, and invoke
+   only its advertised operations. a different spec at an existing key returns 409.
 2. otherwise ask the user where this login lives and wait for the answer; do not
    choose for them:
    - KERNEL-hosted collection (spec provider "kernel", the default): you define the
@@ -96,6 +96,41 @@ parameters. fills stop immediately; revoking means KERNEL is keeping the account
 and retrying the revoke in the background until 1Password confirms it; link the account again
 before using its credentials.`
 
+const vaultOnePasswordFillOutcomeHelp = `1Password fill results:
+- fill_submitted means the extension reported submission, not sign-in. inspect the page.
+- fill_failed means 1Password reported a failure. the form may already have been filled
+  or submitted when the error is fillFailed. inspect the page before filling again.
+- fill_unknown means the form may have been filled or submitted without a conclusive
+  result. inspect the page. never retry a fill automatically.
+
+error_code is the extension's identifier, not a raw error, secret, or page content.
+it is included for fill_failed and when the extension reports a code for fill_unknown.
+new extension codes are returned unchanged with fill_unknown. for known codes:
+- autosubmitFailed: after 10 seconds with no new page or removed fields, 1Password
+  cleared the fields it filled. sign-in may still have worked if the site didn't ask
+  for a stored one-time password. approval is still valid: do not request it again.
+  continue if signed in or at a verification step. if the form is still showing, ask
+  the user or use another sign-in method rather than filling again.
+- internal: the error may have happened after filling; check the page.
+- noActiveGrant or credentialNotFound: approval expired or was revoked, or the login
+  was deleted or moved. the item goes back to pending_authorization and loses its
+  approval. use kernel vaults items invoke <vault> <key> 1pw_create_access_request.
+- websiteMismatch: navigate to the login page before filling again.
+- rateLimitExceeded: wait at least a minute. for serviceUnavailable or networkError,
+  wait and back off before filling again.
+- extensionUnavailable: use kernel browsers create --vault <vault> to start a new
+  browser with the vault attached, then fill there.
+- invalidToken: for a linked account, KERNEL already refreshed the token and tried
+  again if it could. if refresh failed, the account reports reconnect_required; use
+  kernel vaults credentials connect <vault> <account-key> --provider 1password.
+  for a stored token, use kernel vaults items invoke <vault> <key>
+  1pw_update_access_token --spec-file <path|-> to replace the token before filling again.
+- integrationKeyInvalid: the 1Password connection was removed or is out of date. run
+  kernel vaults items invoke <vault> <account-key> 1pw_disconnect, then run
+  kernel vaults credentials connect <vault> <account-key> --provider 1password.
+- insufficientScope, permissionDenied, or featureEntitlementMissing: the account or
+  plan doesn't allow the fill. tell the user; retrying won't help.`
+
 const vaultOnePasswordStoredTokenHelp = `stored-token 1Password credentials (developer integrations only, separate from the
 flow above): a developer who already holds a 1Password broker access token and its
 matching integration key may create the credential with access_token, integration_key,
@@ -133,8 +168,8 @@ payment_request item for one Link or KERNEL purchase.
 
 first create a vault for the end user and attach it with browsers create --vault.
 use a protected json file or stdin, never secret values in shell arguments.
-the spec contains an optional provider ("kernel", the default), description, and
-fields as an ordered array of named definitions.
+the spec contains fields as an ordered array of named definitions, and optional
+provider ("kernel", the default), description, and domain.
 inspect the website and list fields in its natural top-to-bottom order because the
 user-facing collection form renders that order unchanged. definitions accept a stable
 name and an optional non-secret human-readable label; forms fall back to name. updates,
@@ -151,6 +186,10 @@ members are ignored. alternatively, declare an optional empty passkey field and 
 register_passkey in a vault-bound browser; only ES256 passkeys are created.
 set description to the recognizable site name only, e.g. "Hacker News", not
 "Hacker News sign-in credentials". this text is the user-facing form title.
+set --domain (or domain in --spec-file) to the site's hostname without a scheme
+or path, up to 253 characters. the collection page and link preview show the site's
+icon and domain. anyone with the link can read the domain without the token.
+this is display metadata only and does not restrict where the credential can be used.
 set sensitive:false explicitly for ordinary usernames and email addresses.
 reserve sensitive:true for secrets such as passwords, api tokens, totp seeds, and
 passkeys. password, totp, and passkey must be sensitive. omitted sensitive defaults to
@@ -173,6 +212,8 @@ collection urls are bearer credentials: share only with the intended user.
 
 ` + vaultOnePasswordCredentialHelp + `
 
+` + vaultOnePasswordFillOutcomeHelp + `
+
 ` + vaultOnePasswordStoredTokenHelp + `
 
 ` + vaultManagedAuthCredentialHelp
@@ -180,15 +221,19 @@ collection urls are bearer credentials: share only with the intended user.
 func newVaultCredentialsCommand() *cobra.Command {
 	group := &cobra.Command{Use: "credentials", Short: "collect, update, and fill user credentials", Long: vaultCredentialHelp}
 	for _, update := range []bool{false, true} {
-		name, short := "create", "create a credential and return its collection url"
+		use, short := "create <vault> <key> --spec-file <path|->", "create a credential and return its collection url"
 		if update {
-			name, short = "update", "update credential values or description using an expected version"
+			use, short = "update <vault> <key>", "update credential values or display metadata using an expected version"
 		}
-		cmd := &cobra.Command{Use: name + " <vault> <key> --spec-file <path|->", Short: short, Args: cobra.ExactArgs(2), PreRunE: vaultPreRun, Long: vaultCredentialHelp,
+		cmd := &cobra.Command{Use: use, Short: short, Args: cobra.ExactArgs(2), PreRunE: vaultPreRun, Long: vaultCredentialHelp,
 			RunE: func(cmd *cobra.Command, args []string) error {
-				data, err := readVaultJSONFile(cmd, "spec-file")
-				if err != nil {
-					return err
+				data := []byte("{}")
+				if !update || cmd.Flags().Changed("spec-file") {
+					var err error
+					data, err = readVaultJSONFile(cmd, "spec-file")
+					if err != nil {
+						return err
+					}
 				}
 				version, _ := cmd.Flags().GetInt64("version")
 				open, _ := cmd.Flags().GetBool("open")
@@ -196,18 +241,37 @@ func newVaultCredentialsCommand() *cobra.Command {
 				if cmd.Flags().Changed("expected-item-id") && strings.TrimSpace(expectedID) == "" {
 					return fmt.Errorf("--expected-item-id must not be empty")
 				}
-				return getVaultsHandler(cmd).saveCredential(cmd.Context(), args[0], args[1], data, update, version, expectedID, vaultOutput(cmd), open)
+				var domain *string
+				if cmd.Flags().Changed("domain") {
+					value, _ := cmd.Flags().GetString("domain")
+					domain = &value
+				}
+				return getVaultsHandler(cmd).saveCredential(cmd.Context(), args[0], args[1], data, domain, update, version, expectedID, vaultOutput(cmd), open)
 			},
 		}
+		domainUsage := "KERNEL-hosted only: display hostname without scheme or path (up to 253 characters), visible to anyone with the collection link; overrides domain in --spec-file"
 		if update {
-			cmd.Long += "\nupdate applies to KERNEL-hosted credentials only. update spec fields are an object keyed by field name, not the ordered array used on create.\nupdate preserves omitted fields, replaces nonempty string values (value, or encrypted_value from a browser-encrypting collection app), and clears supported values with null or an empty string. clearing a required text/email/password field returns pending_collection; clearing a required totp or passkey returns an error because the hosted form cannot collect it.\nfield definitions are immutable. do not automatically retry version conflicts."
+			cmd.Long += `
+update applies to KERNEL-hosted credentials only. pass --spec-file or change the domain
+with --domain. to clear the domain, pass --domain "" or set domain to an empty string in
+--spec-file. omit the domain from both inputs to leave it unchanged.
+update spec fields are an object keyed by field name, not the ordered array used on create.
+update preserves omitted fields, replaces nonempty string values (value, or encrypted_value
+from a browser-encrypting collection app), and clears supported values with null or an empty
+string. clearing a required text/email/password field returns pending_collection; clearing a
+required totp or passkey returns an error because the hosted form cannot collect it.
+use add_fields to append definitions and set their values in fields in the same update;
+new required totp or passkey fields need a value. remove_fields deletes named definitions
+and their values; unknown names are rejected. at least one and no more than 32 fields
+with unique names must remain. do not automatically retry version conflicts.`
+			domainUsage += "; pass an empty string to clear it"
 			cmd.Flags().Int64("version", 0, "expected version from items get (required; never auto-refreshed)")
 			_ = cmd.MarkFlagRequired("version")
 			cmd.Flags().String("expected-item-id", "", "immutable item id from the original read; reject an update if the key now refers to a replacement item")
 			cmd.Example = "  kernel vaults credentials update user-vault login --version 2 --spec-file changes.json"
 		} else {
 			cmd.Example = `  # KERNEL-hosted collection
-  kernel vaults credentials create user-vault login --spec-file - <<'JSON'
+  kernel vaults credentials create user-vault login --domain news.ycombinator.com --spec-file - <<'JSON'
 {"description":"Hacker News","fields":[{"name":"username","label":"Username","type":"text","required":true,"sensitive":false},{"name":"password","label":"Password","type":"password","required":true,"sensitive":true}]}
 JSON
 
@@ -226,7 +290,12 @@ JSON`
 			specFileUsage = "credential spec json file (supports pre-approved 1Password access_request_id/resolved; use '-' for stdin; maximum 128 KiB)"
 		}
 		cmd.Flags().String("spec-file", "", specFileUsage)
-		_ = cmd.MarkFlagRequired("spec-file")
+		cmd.Flags().String("domain", "", domainUsage)
+		if update {
+			cmd.MarkFlagsOneRequired("spec-file", "domain")
+		} else {
+			_ = cmd.MarkFlagRequired("spec-file")
+		}
 		cmd.Flags().Bool("open", false, "open the returned https collection url")
 		addVaultJSONOutputFlag(cmd)
 		group.AddCommand(cmd)
@@ -291,7 +360,7 @@ func readVaultJSONFile(cmd *cobra.Command, flag string) ([]byte, error) {
 	return data, nil
 }
 
-func (c VaultsCmd) saveCredential(ctx context.Context, vault, key string, data []byte, update bool, version int64, expectedID, output string, open bool) error {
+func (c VaultsCmd) saveCredential(ctx context.Context, vault, key string, data []byte, domain *string, update bool, version int64, expectedID, output string, open bool) error {
 	var item *kernel.VaultItemUnion
 	var err error
 	if update {
@@ -302,6 +371,9 @@ func (c VaultsCmd) saveCredential(ctx context.Context, vault, key string, data [
 		if json.Unmarshal(data, &spec) != nil {
 			return fmt.Errorf("invalid credential update spec")
 		}
+		if domain != nil {
+			spec.Domain = kernel.String(*domain)
+		}
 		request := kernel.CredentialVaultItemUpdateRequestParam{Type: "credential", Version: version, Spec: spec}
 		if expectedID != "" {
 			request.ExpectedItemID = kernel.String(expectedID)
@@ -311,6 +383,12 @@ func (c VaultsCmd) saveCredential(ctx context.Context, vault, key string, data [
 		spec, specErr := credentialSpecInput(data)
 		if specErr != nil {
 			return specErr
+		}
+		if domain != nil {
+			if spec.OfKernel == nil {
+				return fmt.Errorf("--domain is only supported for KERNEL-hosted credentials")
+			}
+			spec.OfKernel.Domain = kernel.String(*domain)
 		}
 		item, err = c.vaults.Items.Upsert(ctx, key, kernel.VaultItemUpsertParams{IDOrName: vault, OfCredential: &kernel.CredentialVaultItemRequestParam{Type: "credential", Spec: spec}}, vaultWriteRequestOptions()...)
 	}

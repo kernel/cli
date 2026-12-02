@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -26,17 +27,17 @@ type AuditLogsCmd struct {
 }
 
 type AuditLogsSearchInput struct {
-	Start         string
-	End           string
-	Search        string
-	Method        string
-	ExcludeMethod string
-	IncludeGet    bool
-	Service       string
-	AuthStrategy  string
-	UserIDs       []string
-	Limit         int
-	Output        string
+	Start          string
+	End            string
+	Search         string
+	Method         string
+	ExcludeMethods []string
+	IncludeGet     bool
+	Service        string
+	AuthStrategy   string
+	UserIDs        []string
+	Limit          int
+	Output         string
 }
 
 const auditLogsMaxPageSize = 100
@@ -74,9 +75,9 @@ func (c AuditLogsCmd) Search(ctx context.Context, in AuditLogsSearchInput) error
 	if in.Method != "" {
 		params.Method = kernel.String(in.Method)
 	}
-	excludeMethods := auditLogExcludeMethods(in.Method, in.ExcludeMethod, in.IncludeGet)
-	if len(excludeMethods) > 0 {
-		params.ExcludeMethod = excludeMethods
+	params.ExcludeMethod, err = auditLogExcludeMethods(in.Method, in.ExcludeMethods, in.IncludeGet)
+	if err != nil {
+		return err
 	}
 	if in.Service != "" {
 		params.Service = kernel.String(in.Service)
@@ -133,17 +134,23 @@ func (c AuditLogsCmd) Search(ctx context.Context, in AuditLogsSearchInput) error
 	return nil
 }
 
-func auditLogExcludeMethods(method, excludeMethod string, includeGet bool) []string {
-	if method != "" || includeGet {
-		if excludeMethod == "" {
-			return nil
+const auditLogExcludeMethodHelp = "Exclude HTTP methods (repeatable or comma-separated; maximum 10 including the default GET exclusion)"
+
+func auditLogExcludeMethods(method string, excluded []string, includeGet bool) ([]string, error) {
+	var methods []string
+	if method == "" && !includeGet {
+		methods = []string{http.MethodGet}
+	}
+	for _, value := range excluded {
+		value = strings.TrimSpace(value)
+		if value != "" && !slices.ContainsFunc(methods, func(m string) bool { return strings.EqualFold(m, value) }) {
+			methods = append(methods, value)
 		}
-		return []string{excludeMethod}
 	}
-	if excludeMethod == "" || strings.EqualFold(excludeMethod, "GET") {
-		return []string{"GET"}
+	if len(methods) > 10 {
+		return nil, fmt.Errorf("--exclude-method accepts at most 10 methods including the default GET exclusion")
 	}
-	return []string{"GET", excludeMethod}
+	return methods, nil
 }
 
 func parseAuditLogTime(value string) (time.Time, error) {
@@ -174,7 +181,7 @@ func runAuditLogsSearch(cmd *cobra.Command, args []string) error {
 	end, _ := cmd.Flags().GetString("end")
 	search, _ := cmd.Flags().GetString("search")
 	method, _ := cmd.Flags().GetString("method")
-	excludeMethod, _ := cmd.Flags().GetString("exclude-method")
+	excludeMethods, _ := cmd.Flags().GetStringSlice("exclude-method")
 	includeGet, _ := cmd.Flags().GetBool("include-get")
 	service, _ := cmd.Flags().GetString("service")
 	authStrategy, _ := cmd.Flags().GetString("auth-strategy")
@@ -183,17 +190,17 @@ func runAuditLogsSearch(cmd *cobra.Command, args []string) error {
 	output, _ := cmd.Flags().GetString("output")
 
 	return c.Search(cmd.Context(), AuditLogsSearchInput{
-		Start:         start,
-		End:           end,
-		Search:        search,
-		Method:        method,
-		ExcludeMethod: excludeMethod,
-		IncludeGet:    includeGet,
-		Service:       service,
-		AuthStrategy:  authStrategy,
-		UserIDs:       userIDs,
-		Limit:         limit,
-		Output:        output,
+		Start:          start,
+		End:            end,
+		Search:         search,
+		Method:         method,
+		ExcludeMethods: excludeMethods,
+		IncludeGet:     includeGet,
+		Service:        service,
+		AuthStrategy:   authStrategy,
+		UserIDs:        userIDs,
+		Limit:          limit,
+		Output:         output,
 	})
 }
 
@@ -220,7 +227,7 @@ func init() {
 	auditLogsSearchCmd.Flags().String("end", "", "Exclusive end of the search window, RFC3339 or YYYY-MM-DD (default: now)")
 	auditLogsSearchCmd.Flags().String("search", "", "Free-text search")
 	auditLogsSearchCmd.Flags().String("method", "", "Filter by HTTP method (e.g. GET)")
-	auditLogsSearchCmd.Flags().String("exclude-method", "", "Exclude an HTTP method")
+	auditLogsSearchCmd.Flags().StringSlice("exclude-method", nil, auditLogExcludeMethodHelp)
 	auditLogsSearchCmd.Flags().Bool("include-get", false, "Include GET requests, which are excluded by default")
 	auditLogsSearchCmd.Flags().String("service", "", "Filter by service")
 	auditLogsSearchCmd.Flags().String("auth-strategy", "", "Filter by authentication strategy")

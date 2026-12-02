@@ -270,7 +270,7 @@ func (c VaultsCmd) onePasswordFill(ctx context.Context, vault, key string, reque
 		}
 		switch result.Status {
 		case "fill_submitted":
-			pterm.Println("the extension filled and submitted the form; this does not confirm the website accepted the login.")
+			pterm.Println("the extension filled and submitted the form; this does not confirm the website accepted the login. check the page.")
 		case "fill_failed":
 			pterm.Println("the extension reported a failure. 1pw_fill can submit the form, so never retry automatically. check the page first before retrying.")
 		default:
