@@ -35,10 +35,10 @@ func TestStandbyIdleTimeoutFlag(t *testing.T) {
 			}
 			tests := []testCase{
 				{name: "omitted", extraFlags: []string{"--name=renamed"}},
-				{name: "minimum", value: "3"},
+				{name: "minimum", value: "10"},
 				{name: "maximum", value: "300"},
-				{name: "explicit zero", value: "0", wantErr: "must be between 3 and 300 seconds"},
-				{name: "above maximum", value: "301", wantErr: "must be between 3 and 300 seconds"},
+				{name: "below minimum", value: "9", wantErr: "must be between 10 and 300 seconds"},
+				{name: "above maximum", value: "301", wantErr: "must be between 10 and 300 seconds"},
 			}
 			if command.cmd == browsersCreateCmd {
 				tests = append(tests,
