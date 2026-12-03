@@ -1310,11 +1310,15 @@ func TestBrowsersCreate_WithPlatformOS(t *testing.T) {
 }
 
 func TestBrowsersPlatformAndCostHelp(t *testing.T) {
-	require.NotNil(t, browsersCreateCmd.Flags().Lookup("platform-os"))
+	platformFlag := browsersCreateCmd.Flags().Lookup("platform-os")
+	require.NotNil(t, platformFlag)
+	assert.Contains(t, platformFlag.Usage, "active paid Start-Up or Enterprise plan")
 	assert.Contains(t, browsersCreateCmd.Long, "--fingerprint-os")
-	assert.Contains(t, browsersCreateCmd.Long, "503 platform_unavailable when no macOS capacity is configured")
+	assert.Contains(t, browsersCreateCmd.Long, "--standby-idle-timeout-seconds, or a --region other than us-east")
+	assert.Contains(t, browsersCreateCmd.Long, "platform_unavailable when no macOS capacity is configured")
 	assert.Contains(t, browsersCreateCmd.Long, "us-east")
-	assert.Contains(t, browsersCreateCmd.Long, "400 unsupported_configuration")
+	assert.Contains(t, browsersCreateCmd.Long, "unsupported_configuration")
+	assert.Contains(t, browsersCreateCmd.Long, "--bandwidth-download-mbps, --bandwidth-upload-mbps")
 	assert.Contains(t, browsersCreateCmd.Long, "--timezone overrides do not change placement")
 
 	require.NotNil(t, browsersGetCmd.Flags().Lookup("include-cost"))
@@ -1881,19 +1885,20 @@ func TestBrowsersGet_PrintsDetails(t *testing.T) {
 	fake := &FakeBrowsersService{
 		GetFunc: func(ctx context.Context, id string, query kernel.BrowserGetParams, opts ...option.RequestOption) (*kernel.BrowserGetResponse, error) {
 			return &kernel.BrowserGetResponse{
-				SessionID:          "sess-123",
-				CdpWsURL:           "ws://cdp-url",
-				BrowserLiveViewURL: "http://live-view",
-				CreatedAt:          created,
-				LeasedAt:           leased,
-				TimeoutSeconds:     300,
-				Headless:           false,
-				Stealth:            true,
-				KioskMode:          false,
-				Viewport:           shared.BrowserViewport{Width: 1920, Height: 1080, RefreshRate: 25},
-				Profile:            kernel.Profile{ID: "prof-id", Name: "my-profile"},
-				Proxy:              kernel.BrowserProxy{ID: "proxy-123", Name: "my-proxy"},
-				Region:             kernel.BrowserGetResponseRegionEuWest,
+				SessionID:                 "sess-123",
+				CdpWsURL:                  "ws://cdp-url",
+				BrowserLiveViewURL:        "http://live-view",
+				CreatedAt:                 created,
+				LeasedAt:                  leased,
+				TimeoutSeconds:            300,
+				StandbyIdleTimeoutSeconds: 73,
+				Headless:                  false,
+				Stealth:                   true,
+				KioskMode:                 false,
+				Viewport:                  shared.BrowserViewport{Width: 1920, Height: 1080, RefreshRate: 25},
+				Profile:                   kernel.Profile{ID: "prof-id", Name: "my-profile"},
+				Proxy:                     kernel.BrowserProxy{ID: "proxy-123", Name: "my-proxy"},
+				Region:                    kernel.BrowserGetResponseRegionEuWest,
 			}, nil
 		},
 	}
@@ -1905,6 +1910,8 @@ func TestBrowsersGet_PrintsDetails(t *testing.T) {
 	assert.Contains(t, out, "ws://cdp-url")
 	assert.Contains(t, out, "http://live-view")
 	assert.Contains(t, out, "300")
+	assert.Contains(t, out, "Standby Idle Timeout")
+	assert.Contains(t, out, "73 seconds")
 	assert.Contains(t, out, "false") // Headless
 	assert.Contains(t, out, "true")  // Stealth
 	assert.Contains(t, out, "1920x1080@25")
@@ -3125,6 +3132,71 @@ func TestBrowsersUpdateCommand_ClearTimezoneAndSetLocale(t *testing.T) {
 	require.NoError(t, runBrowsersUpdate(cmd, []string{"sess-1"}))
 	assert.Contains(t, outBuf.String(), "Timezone: America/New_York (default)")
 	assert.Contains(t, outBuf.String(), "Locale: de-DE (override)")
+}
+
+func TestBrowsersBandwidthFlags(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		update  bool
+		flags   []string
+		body    string
+		wantErr string
+	}{
+		{name: "create with both limits", flags: []string{"--bandwidth-download-mbps=50", "--bandwidth-upload-mbps=20"}, body: `{"bandwidth":{"download_mbps":50,"upload_mbps":20}}`},
+		{name: "create without limits", body: `{}`},
+		{name: "update download only", update: true, flags: []string{"--bandwidth-download-mbps=1"}, body: `{"bandwidth":{"download_mbps":1}}`},
+		{name: "reset upload only", update: true, flags: []string{"--bandwidth-upload-mbps=300"}, body: `{"bandwidth":{"upload_mbps":300}}`},
+		{name: "update without limits", update: true, flags: []string{"--name=renamed"}, body: `{"name":"renamed"}`},
+		{name: "reject explicit zero", flags: []string{"--bandwidth-download-mbps=0"}, wantErr: "invalid --bandwidth-download-mbps value"},
+		{name: "reject above maximum", update: true, flags: []string{"--bandwidth-upload-mbps=301"}, wantErr: "invalid --bandwidth-upload-mbps value"},
+		{name: "reject a pool by ID", flags: []string{"--pool-id=pool-1", "--bandwidth-download-mbps=50", "--yes"}, wantErr: "require a new browser"},
+		{name: "reject a pool by name", flags: []string{"--pool-name=pool", "--bandwidth-upload-mbps=20"}, wantErr: "require a new browser"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			setupStdoutCapture(t)
+			command, run := browsersCreateCmd, runBrowsersCreate
+			method, path := http.MethodPost, "/browsers"
+			var args []string
+			if tt.update {
+				command, run = browsersUpdateCmd, runBrowsersUpdate
+				method, path, args = http.MethodPatch, "/browsers/sess-1", []string{"sess-1"}
+			}
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				assert.Equal(t, method, r.Method)
+				assert.Equal(t, path, r.URL.Path)
+				body, err := io.ReadAll(r.Body)
+				assert.NoError(t, err)
+				assert.JSONEq(t, tt.body, string(body))
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"session_id":"sess-1"}`)
+			}))
+			t.Cleanup(server.Close)
+			client := kernel.NewClient(option.WithBaseURL(server.URL), option.WithAPIKey("test"))
+			cmd := &cobra.Command{Use: command.Use}
+			cmd.SetContext(context.WithValue(context.Background(), util.KernelClientKey, client))
+			for _, name := range []string{"bandwidth-download-mbps", "bandwidth-upload-mbps"} {
+				def, err := command.Flags().GetInt64(name)
+				require.NoError(t, err)
+				cmd.Flags().Int64(name, def, "")
+			}
+			cmd.Flags().String("name", "", "")
+			cmd.Flags().String("pool-id", "", "")
+			cmd.Flags().String("pool-name", "", "")
+			cmd.Flags().Bool("yes", false, "")
+			require.NoError(t, cmd.ParseFlags(tt.flags))
+
+			err := run(cmd, args)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				assert.Zero(t, calls.Load())
+				return
+			}
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, calls.Load())
+		})
+	}
 }
 
 func TestBrowsersUpdateCommand_CaptchaSolver(t *testing.T) {

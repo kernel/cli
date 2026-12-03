@@ -90,9 +90,19 @@ var proxiesDeleteCmd = &cobra.Command{
 var proxiesCheckCmd = &cobra.Command{
 	Use:   "check <id>",
 	Short: "Run a health check on a proxy",
-	Long:  "Run a health check on a proxy to verify it's working and update its status. Optionally test against a specific public URL.",
-	Args:  cobra.ExactArgs(1),
-	RunE:  runProxiesCheck,
+	Long: `Run a health check on a proxy to verify it's working and update its status.
+
+Use --url to test a specific HTTP or HTTPS URL instead of the default test URLs.
+The proxy resolves hostnames. If you specify an IP address directly, it must be
+public. A check with --url does not update the proxy's health status.
+
+ISP proxies use a stable exit IP, so a successful check reliably indicates that
+later browser sessions will reach the site from the same IP. Residential and
+mobile proxies can switch exits between requests. A successful check verifies
+configuration and connectivity but does not guarantee the same IP or that a
+later session can reach the site.`,
+	Args: cobra.ExactArgs(1),
+	RunE: runProxiesCheck,
 }
 
 func init() {
@@ -150,6 +160,6 @@ func init() {
 	proxiesDeleteCmd.Flags().BoolP("yes", "y", false, "Skip confirmation prompt")
 
 	// Check flags
-	proxiesCheckCmd.Flags().String("url", "", "Optional public HTTP or HTTPS URL to test reachability against")
+	proxiesCheckCmd.Flags().String("url", "", "Test this HTTP or HTTPS URL instead of the default URLs; the proxy resolves hostnames, and literal IP addresses must be public. Does not update proxy health status")
 	addJSONOutputFlag(proxiesCheckCmd)
 }

@@ -148,6 +148,7 @@ type BrowserPoolsCreateInput struct {
 	Size                   int64
 	FillRate               Int64Flag
 	TimeoutSeconds         int64
+	StandbyIdleTimeout     Int64Flag
 	Stealth                BoolFlag
 	CaptchaSolver          BoolFlag
 	Headless               BoolFlag
@@ -193,6 +194,10 @@ func (c BrowserPoolsCmd) Create(ctx context.Context, in BrowserPoolsCreateInput)
 	params := kernel.BrowserPoolNewParams{
 		Size:  in.Size,
 		Proxy: proxy,
+	}
+	params.StandbyIdleTimeoutSeconds, err = parseStandbyIdleTimeout(in.StandbyIdleTimeout)
+	if err != nil {
+		return err
 	}
 
 	if in.Name != "" {
@@ -384,6 +389,7 @@ func (c BrowserPoolsCmd) Get(ctx context.Context, in BrowserPoolsGetInput) error
 		{"Allowed Hosts", formatAllowedHosts(cfg.Network)},
 		{"Telemetry", formatPoolTelemetry(cfg.Telemetry)},
 	}
+	rows = appendStandbyIdleTimeoutRow(rows, cfg.StandbyIdleTimeoutSeconds)
 
 	PrintTableNoPad(rows, true)
 	return nil
@@ -395,6 +401,7 @@ type BrowserPoolsUpdateInput struct {
 	Size                   int64
 	FillRate               Int64Flag
 	TimeoutSeconds         int64
+	StandbyIdleTimeout     Int64Flag
 	Stealth                BoolFlag
 	CaptchaSolver          BoolFlag
 	Headless               BoolFlag
@@ -504,6 +511,10 @@ func (c BrowserPoolsCmd) Update(ctx context.Context, in BrowserPoolsUpdateInput)
 		return err
 	}
 	params := kernel.BrowserPoolUpdateParams{Proxy: proxy}
+	params.StandbyIdleTimeoutSeconds, err = parseStandbyIdleTimeout(in.StandbyIdleTimeout)
+	if err != nil {
+		return err
+	}
 	expectedNetwork, expectedNetworkSet, err := parseExpectedPoolNetwork(in.ExpectedNetwork, in.ExpectedNetworkSet)
 	if err != nil {
 		return err
@@ -798,6 +809,7 @@ func (c BrowserPoolsCmd) Acquire(ctx context.Context, in BrowserPoolsAcquireInpu
 		{"Session ID", resp.SessionID},
 	}
 	tableData = appendBrowserLeasedAtRow(tableData, resp.LeasedAt)
+	tableData = appendStandbyIdleTimeoutRow(tableData, resp.StandbyIdleTimeoutSeconds)
 	tableData = appendReplayRows(tableData, resp.Replay.ReplayID, resp.Replay.ReplayViewURL, resp.Replay.StartedAt, resp.Replay.FinishedAt)
 	if resp.Name != "" {
 		tableData = append(tableData, []string{"Name", resp.Name})
@@ -890,7 +902,12 @@ var browserPoolsCreateCmd = &cobra.Command{
 ` + poolProxyHelp + ` If no proxy flag is set, the pool uses direct egress unless
 --stealth=true selects the default stealth proxy. Stealth mode is off by default.
 --stealth=true also enables CAPTCHA solving and cannot be combined with
---captcha-solver=false. Prefer --captcha-solver and an explicit proxy setting.`,
+--captcha-solver=false. Prefer --captcha-solver and an explicit proxy setting.
+
+Use --standby-idle-timeout-seconds to set how long an acquired browser waits
+before entering standby after its last connection closes. Idle browsers in the
+pool use the platform default, and released browsers return to it. Use
+'kernel browsers update' to override the timeout on an acquired browser.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: runBrowserPoolsCreate,
 }
@@ -898,8 +915,13 @@ var browserPoolsCreateCmd = &cobra.Command{
 var browserPoolsGetCmd = &cobra.Command{
 	Use:   "get <id-or-name>",
 	Short: "Get details of a browser pool",
-	Args:  cobra.ExactArgs(1),
-	RunE:  runBrowserPoolsGet,
+	Long: `Show a browser pool's configuration and browser counts.
+
+The standby idle timeout measures how long an acquired browser waits after its
+last connection closes before entering standby. It is omitted when the pool uses
+the platform default.`,
+	Args: cobra.ExactArgs(1),
+	RunE: runBrowserPoolsGet,
 }
 
 var browserPoolsUpdateCmd = &cobra.Command{
@@ -914,6 +936,9 @@ that egress unless you also change the proxy or use --stealth=true. Without a pr
 flag, --stealth=true moves a pool on direct egress to the default stealth proxy.
 --stealth=true cannot be combined with --captcha-solver=false; prefer explicit
 solver and proxy settings.
+
+Changes to --standby-idle-timeout-seconds apply only to browsers acquired after
+this update.
 
 Network flags replace the pool's whole network object. Use --expected-network with the
 exact network object from the last 'browser-pools get -o json' response (or '{}' when it
@@ -935,7 +960,9 @@ var browserPoolsAcquireCmd = &cobra.Command{
 	Use:   "acquire <id-or-name>",
 	Short: "Acquire a browser from the pool",
 	Long: `Wait for a browser from the pool. If the request times out, rerun it to keep
-waiting. The acquired browser uses the pool's idle timeout.
+waiting. The acquired browser uses the pool's idle timeout and standby idle
+timeout. Use --standby-idle-timeout-seconds with 'kernel browsers update' to
+override the standby timeout on the acquired browser.
 
 ` + browserProfileStorageLoadHelp,
 	Args: cobra.ExactArgs(1),
@@ -970,6 +997,7 @@ func init() {
 	_ = browserPoolsCreateCmd.MarkFlagRequired("size")
 	browserPoolsCreateCmd.Flags().Int64("fill-rate", 0, "Percentage of the pool to fill per minute (default 25; most organizations are capped at 25). The pool always adds at least one browser per minute, so 0 fills at that minimum rate")
 	browserPoolsCreateCmd.Flags().Int64("timeout", 0, "Idle timeout in seconds")
+	browserPoolsCreateCmd.Flags().Int64(standbyIdleTimeoutFlag, 0, "Seconds after an acquired browser's last connection closes before standby (3-300); omit to use the platform default")
 	browserPoolsCreateCmd.Flags().Bool("stealth", false, "Deprecated: enable CAPTCHA solving and, if no proxy flag is set, use Kernel's default stealth proxy; prefer --captcha-solver and a proxy flag")
 	browserPoolsCreateCmd.Flags().Bool("captcha-solver", false, "Enable automatic CAPTCHA solving for pool browsers (off by default); use --proxy-mode=default to also select Kernel's default stealth proxy")
 	browserPoolsCreateCmd.Flags().Bool("headless", false, "Enable headless mode")
@@ -1001,6 +1029,7 @@ func init() {
 	browserPoolsUpdateCmd.Flags().Int64("size", 0, "Number of browsers in the pool")
 	browserPoolsUpdateCmd.Flags().Int64("fill-rate", 0, "Replace the percentage of the pool to fill per minute (most organizations are capped at 25); omit to leave unchanged. The pool always adds at least one browser per minute, so 0 fills at that minimum rate")
 	browserPoolsUpdateCmd.Flags().Int64("timeout", 0, "Idle timeout in seconds")
+	browserPoolsUpdateCmd.Flags().Int64(standbyIdleTimeoutFlag, 0, "Seconds after an acquired browser's last connection closes before standby (3-300); omit to leave unchanged")
 	browserPoolsUpdateCmd.Flags().Bool("stealth", false, "Deprecated: enable CAPTCHA solving and, without a proxy flag, move direct egress to Kernel's default stealth proxy; prefer --captcha-solver and a proxy flag")
 	browserPoolsUpdateCmd.Flags().Bool("captcha-solver", false, "Set automatic CAPTCHA solving for newly-warmed browsers without selecting a proxy; use --captcha-solver=false to disable")
 	browserPoolsUpdateCmd.Flags().Bool("headless", false, "Enable headless mode")
@@ -1125,6 +1154,7 @@ func runBrowserPoolsCreate(cmd *cobra.Command, args []string) error {
 		Size:                   size,
 		FillRate:               Int64Flag{Set: cmd.Flags().Changed("fill-rate"), Value: fillRate},
 		TimeoutSeconds:         timeout,
+		StandbyIdleTimeout:     readInt64Flag(cmd.Flags(), standbyIdleTimeoutFlag),
 		Stealth:                BoolFlag{Set: cmd.Flags().Changed("stealth"), Value: stealth},
 		CaptchaSolver:          BoolFlag{Set: cmd.Flags().Changed("captcha-solver"), Value: captchaSolver},
 		Headless:               BoolFlag{Set: cmd.Flags().Changed("headless"), Value: headless},
@@ -1210,6 +1240,7 @@ func runBrowserPoolsUpdate(cmd *cobra.Command, args []string) error {
 		Size:                   size,
 		FillRate:               Int64Flag{Set: cmd.Flags().Changed("fill-rate"), Value: fillRate},
 		TimeoutSeconds:         timeout,
+		StandbyIdleTimeout:     readInt64Flag(cmd.Flags(), standbyIdleTimeoutFlag),
 		Stealth:                BoolFlag{Set: cmd.Flags().Changed("stealth"), Value: stealth},
 		CaptchaSolver:          BoolFlag{Set: cmd.Flags().Changed("captcha-solver"), Value: captchaSolver},
 		Headless:               BoolFlag{Set: cmd.Flags().Changed("headless"), Value: headless},
