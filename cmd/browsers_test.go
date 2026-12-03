@@ -1310,8 +1310,11 @@ func TestBrowsersCreate_WithPlatformOS(t *testing.T) {
 }
 
 func TestBrowsersPlatformAndCostHelp(t *testing.T) {
-	require.NotNil(t, browsersCreateCmd.Flags().Lookup("platform-os"))
+	platformFlag := browsersCreateCmd.Flags().Lookup("platform-os")
+	require.NotNil(t, platformFlag)
+	assert.Contains(t, platformFlag.Usage, "active paid Start-Up or Enterprise plan")
 	assert.Contains(t, browsersCreateCmd.Long, "--fingerprint-os")
+	assert.Contains(t, browsersCreateCmd.Long, "--standby-idle-timeout-seconds, or a --region other than us-east")
 	assert.Contains(t, browsersCreateCmd.Long, "platform_unavailable when no macOS capacity is configured")
 	assert.Contains(t, browsersCreateCmd.Long, "us-east")
 	assert.Contains(t, browsersCreateCmd.Long, "unsupported_configuration")
@@ -1882,19 +1885,20 @@ func TestBrowsersGet_PrintsDetails(t *testing.T) {
 	fake := &FakeBrowsersService{
 		GetFunc: func(ctx context.Context, id string, query kernel.BrowserGetParams, opts ...option.RequestOption) (*kernel.BrowserGetResponse, error) {
 			return &kernel.BrowserGetResponse{
-				SessionID:          "sess-123",
-				CdpWsURL:           "ws://cdp-url",
-				BrowserLiveViewURL: "http://live-view",
-				CreatedAt:          created,
-				LeasedAt:           leased,
-				TimeoutSeconds:     300,
-				Headless:           false,
-				Stealth:            true,
-				KioskMode:          false,
-				Viewport:           shared.BrowserViewport{Width: 1920, Height: 1080, RefreshRate: 25},
-				Profile:            kernel.Profile{ID: "prof-id", Name: "my-profile"},
-				Proxy:              kernel.BrowserProxy{ID: "proxy-123", Name: "my-proxy"},
-				Region:             kernel.BrowserGetResponseRegionEuWest,
+				SessionID:                 "sess-123",
+				CdpWsURL:                  "ws://cdp-url",
+				BrowserLiveViewURL:        "http://live-view",
+				CreatedAt:                 created,
+				LeasedAt:                  leased,
+				TimeoutSeconds:            300,
+				StandbyIdleTimeoutSeconds: 73,
+				Headless:                  false,
+				Stealth:                   true,
+				KioskMode:                 false,
+				Viewport:                  shared.BrowserViewport{Width: 1920, Height: 1080, RefreshRate: 25},
+				Profile:                   kernel.Profile{ID: "prof-id", Name: "my-profile"},
+				Proxy:                     kernel.BrowserProxy{ID: "proxy-123", Name: "my-proxy"},
+				Region:                    kernel.BrowserGetResponseRegionEuWest,
 			}, nil
 		},
 	}
@@ -1906,6 +1910,8 @@ func TestBrowsersGet_PrintsDetails(t *testing.T) {
 	assert.Contains(t, out, "ws://cdp-url")
 	assert.Contains(t, out, "http://live-view")
 	assert.Contains(t, out, "300")
+	assert.Contains(t, out, "Standby Idle Timeout")
+	assert.Contains(t, out, "73 seconds")
 	assert.Contains(t, out, "false") // Headless
 	assert.Contains(t, out, "true")  // Stealth
 	assert.Contains(t, out, "1920x1080@25")
