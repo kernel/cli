@@ -269,8 +269,8 @@ func parseStandbyIdleTimeout(flag Int64Flag) (param.Opt[int64], error) {
 	if !flag.Set {
 		return param.Opt[int64]{}, nil
 	}
-	if flag.Value < 3 || flag.Value > 300 {
-		return param.Opt[int64]{}, fmt.Errorf("invalid --%s value: %d (must be between 3 and 300 seconds)", standbyIdleTimeoutFlag, flag.Value)
+	if flag.Value < 10 || flag.Value > 300 {
+		return param.Opt[int64]{}, fmt.Errorf("invalid --%s value: %d (must be between 10 and 300 seconds)", standbyIdleTimeoutFlag, flag.Value)
 	}
 	return kernel.Int(flag.Value), nil
 }
@@ -3628,7 +3628,7 @@ func init() {
 	browsersUpdateCmd.Flags().Bool("captcha-solver", false, "Enable or disable the CAPTCHA solver immediately (browsers created with the solver or macOS browsers only); use --captcha-solver=false to disable, or omit to leave unchanged")
 	browsersUpdateCmd.Flags().Int64("bandwidth-download-mbps", 0, "Download limit (internet to browser) in Mbps (1-300); omit to leave unchanged or set to 300 to restore the default")
 	browsersUpdateCmd.Flags().Int64("bandwidth-upload-mbps", 0, "Upload limit (browser to internet) in Mbps (1-300); omit to leave unchanged or set to 300 to restore the default")
-	browsersUpdateCmd.Flags().Int64(standbyIdleTimeoutFlag, 0, "Seconds after the last connection closes before standby (3-300); omit to leave unchanged")
+	browsersUpdateCmd.Flags().Int64(standbyIdleTimeoutFlag, 0, "Seconds after the last connection closes before standby (10-300); omit to leave unchanged")
 	browsersUpdateCmd.Flags().String("profile-id", "", "Profile ID to load into the browser session (mutually exclusive with --profile-name)")
 	browsersUpdateCmd.Flags().String("profile-name", "", "Profile name to load into the browser session (mutually exclusive with --profile-id)")
 	browsersUpdateCmd.Flags().Bool("save-changes", false, "If set, save changes back to the profile when the session ends")
@@ -3953,7 +3953,7 @@ unrestricted code execution inside the browser VM and is not sandboxed.`,
 	browsersCreateCmd.Flags().String("invocation-id", "", "Associate the browser session with an invocation")
 	browsersCreateCmd.Flags().Bool("kiosk", false, "Launch browser in kiosk mode")
 	browsersCreateCmd.Flags().IntP("timeout", "t", 60, "Timeout in seconds for the browser session")
-	browsersCreateCmd.Flags().Int64(standbyIdleTimeoutFlag, 0, "Seconds after the last connection closes before standby (3-300); omit to use the platform default. Not supported on GPU or macOS browsers or when acquiring from a pool")
+	browsersCreateCmd.Flags().Int64(standbyIdleTimeoutFlag, 0, "Seconds after the last connection closes before standby (10-300); omit to use the platform default. Not supported on GPU or macOS browsers or when acquiring from a pool")
 	browsersCreateCmd.Flags().String("profile-id", "", "Profile ID to load into the browser session (mutually exclusive with --profile-name)")
 	browsersCreateCmd.Flags().String("profile-name", "", "Profile name to load into the browser session (mutually exclusive with --profile-id)")
 	browsersCreateCmd.Flags().Bool("save-changes", false, "If set, save changes back to the profile when the session ends")
