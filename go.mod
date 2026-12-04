@@ -7,6 +7,7 @@ require (
 	github.com/boyter/gocodewalker v1.4.0
 	github.com/charmbracelet/fang v0.2.0
 	github.com/charmbracelet/lipgloss/v2 v2.0.0-beta.1
+	github.com/coder/websocket v1.8.15
 	github.com/golang-jwt/jwt/v5 v5.2.2
 	github.com/joho/godotenv v1.5.1
 	github.com/kernel/kernel-go-sdk v0.157.0

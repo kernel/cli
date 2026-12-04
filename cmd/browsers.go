@@ -3564,6 +3564,7 @@ func init() {
 	browsersCmd.AddCommand(browsersGetCmd)
 	browsersCmd.AddCommand(browsersSaveProfileCmd)
 	browsersCmd.AddCommand(browsersUpdateCmd)
+	browsersCmd.AddCommand(newBrowsersAttachCommand())
 
 	// ssh
 	browsersCmd.AddCommand(sshCmd)
