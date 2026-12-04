@@ -13,13 +13,17 @@ import (
 )
 
 func TestRexCommandAuthExempt(t *testing.T) {
-	rexCmd, _, err := rootCmd.Find([]string{"rex", "install"})
-	require.NoError(t, err)
-	assert.True(t, isAuthExempt(rexCmd))
-
-	luaCmd, _, err := rootCmd.Find([]string{"rex", "lua"})
-	require.NoError(t, err)
-	assert.True(t, isAuthExempt(luaCmd))
+	for _, path := range [][]string{
+		{"rex", "install"},
+		{"rex", "lua"},
+		{"rex", "skill"},
+		{"rex", "skill", "install"},
+		{"rex", "setup-prompt"},
+	} {
+		sub, _, err := rootCmd.Find(path)
+		require.NoError(t, err)
+		assert.True(t, isAuthExempt(sub), "expected %v to be auth-exempt", path)
+	}
 }
 
 func TestRexLuaAndInstallCommands(t *testing.T) {
@@ -41,6 +45,35 @@ func TestRexLuaAndInstallCommands(t *testing.T) {
 	require.NoError(t, json.Unmarshal(out.Bytes(), &parsed))
 	assert.Equal(t, filepath.Join(dir, "kernel.lua"), parsed.ModulePath)
 	assert.True(t, parsed.InitModified)
+
+	// Verify `kernel rex skill` prints SkillMarkdown and has no --skill flag on `kernel rex`.
+	rexCmd := newRexCommand()
+	assert.Nil(t, rexCmd.Flags().Lookup("skill"))
+	var skillOut bytes.Buffer
+	rexCmd.SetOut(&skillOut)
+	rexCmd.SetArgs([]string{"skill"})
+	require.NoError(t, rexCmd.Execute())
+	assert.Equal(t, rex.SkillMarkdown, skillOut.String())
+
+	// Verify `kernel rex skill install --dir ... -o json`.
+	skillDir := t.TempDir()
+	rexCmd2 := newRexCommand()
+	var skillInstallOut bytes.Buffer
+	rexCmd2.SetOut(&skillInstallOut)
+	rexCmd2.SetArgs([]string{"skill", "install", "--dir", skillDir, "-o", "json"})
+	require.NoError(t, rexCmd2.Execute())
+	var skillRes rex.SkillInstallResult
+	require.NoError(t, json.Unmarshal(skillInstallOut.Bytes(), &skillRes))
+	require.Len(t, skillRes.Installed, 1)
+	assert.Equal(t, "created", skillRes.Installed[0].Status)
+
+	// Verify `kernel rex setup-prompt`.
+	rexCmd3 := newRexCommand()
+	var promptOut bytes.Buffer
+	rexCmd3.SetOut(&promptOut)
+	rexCmd3.SetArgs([]string{"setup-prompt"})
+	require.NoError(t, rexCmd3.Execute())
+	assert.Equal(t, rex.SetupPrompt, promptOut.String())
 }
 
 func TestBrowsersAttachHelpers(t *testing.T) {
