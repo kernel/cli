@@ -3,6 +3,7 @@ package browserview
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	_ "image/jpeg"
@@ -18,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/muesli/cancelreader"
 	"golang.org/x/term"
 )
 
@@ -27,7 +29,29 @@ const (
 	doubleClickMaxGap  = 400 * time.Millisecond
 	doubleClickMaxDist = 8.0
 	loneEscFlushDelay  = 25 * time.Millisecond
+	dialTimeout        = 15 * time.Second
+
+	// initialConnectRetries bounds redials when the first CDP connection fails and Reconnect is set.
+	initialConnectRetries = 5
 )
+
+// Backoff between CDP redial attempts. Variables so tests can shorten them.
+var (
+	reconnectInitialDelay = 500 * time.Millisecond
+	reconnectMaxDelay     = 2 * time.Second
+)
+
+// ErrSessionGone is returned by Options.Reconnect when the browser session no longer exists,
+// which ends the viewer instead of redialing.
+var ErrSessionGone = errors.New("browser session no longer exists")
+
+func nextReconnectDelay(d time.Duration) time.Duration {
+	d *= 2
+	if d > reconnectMaxDelay {
+		return reconnectMaxDelay
+	}
+	return d
+}
 
 type Options struct {
 	SessionID   string
@@ -52,6 +76,38 @@ type Options struct {
 	OnOpenLive  func(string) error
 	OnDelete    func(context.Context) error
 	ResumeToken *string
+
+	// Reconnect, when set, makes the viewer survive CDP stream loss (for example while a vault
+	// 1Password fill temporarily cuts off control surfaces). After a disconnect the viewer calls
+	// Reconnect to confirm the session still exists and fetch the CDP URL to redial (empty means
+	// reuse CDPURL), retrying with backoff until it succeeds, the user detaches, or Reconnect
+	// returns ErrSessionGone. When nil, any CDP stream loss ends the viewer.
+	Reconnect func(context.Context) (string, error)
+}
+
+// dialViaReconnect resolves the current CDP URL through opts.Reconnect and dials it.
+func dialViaReconnect(ctx context.Context, opts Options) (*CDPClient, error) {
+	wsURL, err := opts.Reconnect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if wsURL == "" {
+		wsURL = opts.CDPURL
+	}
+	dctx, cancel := context.WithTimeout(ctx, dialTimeout)
+	defer cancel()
+	return DialCDP(dctx, wsURL, opts.CDPHeaders)
+}
+
+func commandAllowedWhileDisconnected(ev InputEvent) bool {
+	if ev.Kind != EventCommand {
+		return false
+	}
+	switch ev.Command {
+	case 'q', 'Q', 'x', 'X', 'o', 'O':
+		return true
+	}
+	return false
 }
 
 type stdinChunk struct {
@@ -194,9 +250,28 @@ func Run(ctx context.Context, opts Options) error {
 		Msg:      "Connecting to browser " + displaySessionLabel(opts.SessionID, opts.SessionName),
 	}))
 
-	dialCtx, dialCancel := context.WithTimeout(ctx, 15*time.Second)
+	dialCtx, dialCancel := context.WithTimeout(ctx, dialTimeout)
 	cdp, err := DialCDP(dialCtx, opts.CDPURL, opts.CDPHeaders)
 	dialCancel()
+	if err != nil && opts.Reconnect != nil {
+		delay := reconnectInitialDelay
+		for attempt := 1; err != nil && attempt <= initialConnectRetries && ctx.Err() == nil && !errors.Is(err, ErrSessionGone); attempt++ {
+			writeStr(EncodeOSC7501(StatusReport{
+				State:    StateWorking,
+				Progress: -1,
+				Msg:      fmt.Sprintf("Retrying browser connection (%d/%d)", attempt, initialConnectRetries),
+			}))
+			select {
+			case <-ctx.Done():
+			case <-time.After(delay):
+			}
+			if ctx.Err() != nil {
+				break
+			}
+			cdp, err = dialViaReconnect(ctx, opts)
+			delay = nextReconnectDelay(delay)
+		}
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			exitedCleanly = true
@@ -205,9 +280,12 @@ func Run(ctx context.Context, opts Options) error {
 		writeStr(EncodeOSC7501(StatusReport{State: StateError, Msg: "CDP connect failed"}))
 		return err
 	}
+	// cdp is replaced after a reconnect; closures below always see the current client.
 	defer func() {
 		_ = cdp.Close()
 	}()
+	connected := true
+	canReconnect := opts.Reconnect != nil
 
 	withRPC := func(timeout time.Duration, fn func(context.Context) error) error {
 		rctx, cancel := context.WithTimeout(ctx, timeout)
@@ -313,12 +391,34 @@ func Run(ctx context.Context, opts Options) error {
 	resizeCh, stopResize := watchResize()
 	defer stopResize()
 
+	// Read stdin through a cancelable reader and stop it before returning. A reader left blocked
+	// on the terminal would swallow replies meant for whatever runs next, such as the background
+	// color query fang issues while rendering an error, wedging the process.
+	var stdinSrc io.Reader = opts.Stdin
+	stdinCancel, crErr := cancelreader.NewReader(opts.Stdin)
+	if crErr == nil {
+		stdinSrc = stdinCancel
+	}
+	stdinDone := make(chan struct{})
+	defer func() {
+		if stdinCancel == nil {
+			return
+		}
+		stdinCancel.Cancel()
+		select {
+		case <-stdinDone:
+		case <-time.After(250 * time.Millisecond):
+		}
+		_ = stdinCancel.Close()
+	}()
+
 	stdinCh := make(chan stdinChunk, 32)
 	stdinErrCh := make(chan error, 1)
 	go func() {
+		defer close(stdinDone)
 		buf := make([]byte, 4096)
 		for {
-			n, rerr := opts.Stdin.Read(buf)
+			n, rerr := stdinSrc.Read(buf)
 			if n > 0 {
 				arrival := time.Now()
 				chunk := make([]byte, n)
@@ -566,6 +666,11 @@ func Run(ctx context.Context, opts Options) error {
 				continue
 			}
 
+			// While reconnecting, drop browser input and only honor detach/delete/live-view commands.
+			if !connected && !commandAllowedWhileDisconnected(ev) {
+				continue
+			}
+
 			switch ev.Kind {
 			case EventCommand:
 				hadLiveLink := showLiveLink
@@ -790,6 +895,62 @@ func Run(ctx context.Context, opts Options) error {
 		return false, nil
 	}
 
+	// Reconnect machinery: after the CDP stream drops, redial in the background with backoff so
+	// detach/delete keys stay responsive. cdpEvents is nil while disconnected.
+	type redialResult struct {
+		client *CDPClient
+		err    error
+	}
+	cdpEvents := cdp.Events()
+	redialCh := make(chan redialResult)
+	redialCtx, redialCancel := context.WithCancel(ctx)
+	defer redialCancel()
+	reconnectDelay := reconnectInitialDelay
+	reconnectAttempt := 0
+	reconnectTimer := time.NewTimer(time.Hour)
+	if !reconnectTimer.Stop() {
+		select {
+		case <-reconnectTimer.C:
+		default:
+		}
+	}
+	defer reconnectTimer.Stop()
+
+	loseConnection := func() {
+		if !connected {
+			return
+		}
+		_ = cdp.Close()
+		connected = false
+		cdpEvents = nil
+		isLoading = false
+		reconnectAttempt = 0
+		reconnectDelay = reconnectInitialDelay
+		resetFrameThrottle()
+		statusText = "reconnecting"
+		writeStr(EncodeOSC7501(StatusReport{
+			State:    StateWorking,
+			Progress: -1,
+			Msg:      "Reconnecting to browser " + displaySessionLabel(opts.SessionID, opts.SessionName),
+		}))
+		writeStr(renderChrome())
+		reconnectTimer.Reset(reconnectDelay)
+	}
+
+	markLive := func() {
+		statusText = "live"
+		idleMsg := currentURL
+		if idleMsg == "" {
+			idleMsg = displaySessionLabel(opts.SessionID, opts.SessionName)
+		}
+		writeStr(EncodeOSC7501(StatusReport{
+			State:    StateIdle,
+			Progress: -1,
+			Msg:      idleMsg,
+		}))
+		writeStr(renderChrome())
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -856,8 +1017,10 @@ func Run(ctx context.Context, opts Options) error {
 			if opts.Renderer == RendererKitty {
 				writeStr(DeleteKittyImage())
 			}
-			_ = withRPC(rpcTimeout, cdp.StopScreencast)
-			_ = startStream()
+			if connected {
+				_ = withRPC(rpcTimeout, cdp.StopScreencast)
+				_ = startStream()
+			}
 			if lastImg != nil {
 				_ = renderFrame(lastImg)
 			} else {
@@ -870,12 +1033,66 @@ func Run(ctx context.Context, opts Options) error {
 				return err
 			}
 
-		case ev, ok := <-cdp.Events():
+		case <-reconnectTimer.C:
+			if connected {
+				continue
+			}
+			reconnectAttempt++
+			go func() {
+				c, derr := dialViaReconnect(redialCtx, opts)
+				select {
+				case redialCh <- redialResult{client: c, err: derr}:
+				case <-redialCtx.Done():
+					if c != nil {
+						_ = c.Close()
+					}
+				}
+			}()
+
+		case res := <-redialCh:
+			if res.err != nil {
+				if errors.Is(res.err, ErrSessionGone) {
+					writeStr(EncodeOSC7501(StatusReport{State: StateError, Msg: "Browser session closed"}))
+					return nil
+				}
+				if ctx.Err() != nil {
+					exitedCleanly = true
+					return nil
+				}
+				statusText = fmt.Sprintf("reconnecting (attempt %d)", reconnectAttempt+1)
+				writeStr(renderChrome())
+				reconnectDelay = nextReconnectDelay(reconnectDelay)
+				reconnectTimer.Reset(reconnectDelay)
+				continue
+			}
+			cdp = res.client
+			cdpEvents = cdp.Events()
+			connected = true
+			if paused {
+				statusText = "paused"
+				writeStr(renderChrome())
+				continue
+			}
+			if serr := startStream(); serr != nil {
+				loseConnection()
+				continue
+			}
+			markLive()
+
+		case ev, ok := <-cdpEvents:
 			if !ok {
+				if canReconnect {
+					loseConnection()
+					continue
+				}
 				writeStr(EncodeOSC7501(StatusReport{State: StateError, Msg: "Browser session closed"}))
 				return nil
 			}
 			if ev.Closed != nil {
+				if canReconnect {
+					loseConnection()
+					continue
+				}
 				writeStr(EncodeOSC7501(StatusReport{State: StateError, Msg: "Browser disconnected"}))
 				return fmt.Errorf("CDP stream closed: %w", ev.Closed)
 			}
@@ -897,26 +1114,24 @@ func Run(ctx context.Context, opts Options) error {
 				statusText = "reattaching tab"
 				writeStr(renderChrome())
 				if rerr := withRPC(rpcTimeout, cdp.AttachActivePage); rerr != nil {
+					if canReconnect {
+						loseConnection()
+						continue
+					}
 					writeStr(EncodeOSC7501(StatusReport{State: StateError, Msg: "Tab closed"}))
 					return fmt.Errorf("reattach after tab close: %w", rerr)
 				}
 				if serr := startStream(); serr != nil {
+					if canReconnect {
+						loseConnection()
+						continue
+					}
 					statusText = "stream failed"
 					writeStr(EncodeOSC7501(StatusReport{State: StateError, Msg: "Screencast restart failed"}))
 					writeStr(renderChrome())
 					return fmt.Errorf("restart screencast after tab close: %w", serr)
 				}
-				statusText = "live"
-				idleMsg := currentURL
-				if idleMsg == "" {
-					idleMsg = displaySessionLabel(opts.SessionID, opts.SessionName)
-				}
-				writeStr(EncodeOSC7501(StatusReport{
-					State:    StateIdle,
-					Progress: -1,
-					Msg:      idleMsg,
-				}))
-				writeStr(renderChrome())
+				markLive()
 				continue
 			}
 			// Discard stale page events emitted by a previously attached CDP session.

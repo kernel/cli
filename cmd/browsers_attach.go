@@ -180,5 +180,16 @@ func runBrowsersAttach(cmd *cobra.Command, args []string) error {
 			}
 			return nil
 		},
+		// Vault fills (e.g. 1Password) briefly cut off CDP control surfaces; redial while the session lives.
+		Reconnect: func(ctx context.Context) (string, error) {
+			cur, err := svc.Get(ctx, session.SessionID, kernel.BrowserGetParams{})
+			if err != nil {
+				if util.IsNotFound(err) {
+					return "", browserview.ErrSessionGone
+				}
+				return "", util.CleanedUpSdkError{Err: err}
+			}
+			return cur.CdpWsURL, nil
+		},
 	})
 }
