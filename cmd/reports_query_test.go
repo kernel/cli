@@ -34,6 +34,11 @@ func TestReportsQueryRequestAndOutput(t *testing.T) {
 			wantTable: []string{"data.result", "Value", `"completed"`, "3", "null"},
 		},
 		{
+			name: "large and small values stay in decimal", request: requiredBody,
+			response:  `{"groups":[{"key":{"data.result":"completed"},"value":1234567},{"key":{"data.result":"failed"},"value":0.00001}]}`,
+			wantTable: []string{"1234567", "0.00001"},
+		},
+		{
 			name: "no matches", request: requiredBody, response: `{"groups":[]}`,
 			wantTable: []string{"No matching reports found"},
 		},

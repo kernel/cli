@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -170,7 +171,7 @@ func runReportsQuery(cmd *cobra.Command, _ []string) error {
 			}
 			row = append(row, string(value))
 		}
-		rows = append(rows, append(row, fmt.Sprint(group.Value)))
+		rows = append(rows, append(row, strconv.FormatFloat(group.Value, 'f', -1, 64)))
 	}
 	PrintTableNoPad(rows, true)
 	return nil
