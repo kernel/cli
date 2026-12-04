@@ -3,7 +3,7 @@ Set up the Kernel x Rex integration on this machine so we can open and control l
 Follow these steps in order and verify each one:
 
 1. Check prerequisites:
-   - Run `which kernel && kernel --version` and `kernel auth status`. Stop and tell me if `kernel` is not authenticated or does not have the `kernel rex` subcommand.
+   - Run `which kernel && kernel --version` and `env -u KERNEL_API_KEY kernel auth status`. The Rex server runs in its own environment and does not inherit shell-only `KERNEL_API_KEY` exports, so it relies on saved `kernel login` credentials unless `KERNEL_API_KEY` is explicitly configured for the server. If saved OAuth credentials are missing or expired, ask me to run `kernel login` before proceeding to step 5.
    - Run `which rex && rex version`. Stop and tell me if `rex` is missing or its server is not running.
 2. Install the Rex Lua module:
    - Run `kernel rex install --append-init --force`.

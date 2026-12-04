@@ -44,7 +44,8 @@ func TestEmbeddedKernelLuaInvariants(t *testing.T) {
 		assert.True(t, found[want], "missing action %s", want)
 	}
 
-	// Verify OSC 7577 resume trust rule and vault list JSON shape handling.
+	// Verify OSC 7577 resume trust rule is guarded for older Rex preview builds and handles vault list JSON shape.
+	assert.Contains(t, KernelLua, "if rex.set and rex.match and rex.match.name then")
 	assert.Contains(t, KernelLua, `rex.set("resume.trust.kernel"`)
 	assert.Contains(t, KernelLua, "rex.match.name")
 	assert.Contains(t, KernelLua, "res.vaults")

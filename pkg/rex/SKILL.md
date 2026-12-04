@@ -90,6 +90,7 @@ rex do kernel_delete session_id=<session_id> --json
 
 ## Gotchas
 
+- **Auth inside Rex actions:** `rex do` executes `kernel` inside the Rex server's environment, which does not inherit shell-only `KERNEL_API_KEY` exports. If `rex do kernel_*` fails with `Authentication required` even though `kernel` works in your shell, ask the user to run `kernel login` to refresh saved OAuth credentials.
 - **Avoid accidental UI prompts:** `rex do` prompts connected Mac/iOS clients via `rex.ui.*` when interactive actions omit required inputs. Pass `list_only=true` on `kernel_profiles`/`kernel_proxies`/`kernel_vaults`, and pass `session_id` on `kernel_attach`/`kernel_delete`.
 - **Viewer hotkeys (for the human):** `Ctrl+]` prefix inside a browser pane — `l` URL bar, `r` reload, `[`/`]` back/forward, `t` next tab, `p` pause/resume, `o` copy/show native WebRTC live view link (OSC 52 + OSC 8), `q` detach (keeps cloud browser running), `x` delete browser and exit.
 - **Latest guide:** run `kernel rex skill` at any time to print the current version of this skill.

@@ -645,18 +645,20 @@ function M.setup(user_opts)
     defaults = user_opts.defaults or {},
   }
 
-  -- Register OSC 7577 Program Resume trust rule at config load time.
-  rex.set("resume.trust.kernel", {
-    command = { cfg.kernel_bin, "browsers", "attach", rex.match.name },
-    flags = {
-      ["--fps"] = { "keep", values = 1 },
-      ["--quality"] = { "keep", values = 1 },
-      ["--fit-viewport"] = "keep",
-      ["--renderer"] = { "keep", values = 1 },
-      ["--no-chrome"] = "keep",
-      ["--project"] = { "keep", values = 1 },
-    },
-  })
+  -- Register OSC 7577 Program Resume trust rule at config load time when supported by the Rex server.
+  if rex.set and rex.match and rex.match.name then
+    rex.set("resume.trust.kernel", {
+      command = { cfg.kernel_bin, "browsers", "attach", rex.match.name },
+      flags = {
+        ["--fps"] = { "keep", values = 1 },
+        ["--quality"] = { "keep", values = 1 },
+        ["--fit-viewport"] = "keep",
+        ["--renderer"] = { "keep", values = 1 },
+        ["--no-chrome"] = "keep",
+        ["--project"] = { "keep", values = 1 },
+      },
+    })
+  end
 
   -- 1. Pick an active browser (or type a URL to launch a new one)
   rex.action({
