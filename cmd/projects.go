@@ -347,6 +347,9 @@ func renderProjectLimits(limits *kernel.ProjectLimits) {
 		{"Max Concurrent Invocations", formatProjectLimitValue(limits.MaxConcurrentInvocations, limits.JSON.MaxConcurrentInvocations)},
 		{"Max Pooled Sessions", formatProjectLimitValue(limits.MaxPooledSessions, limits.JSON.MaxPooledSessions)},
 	}
+	if limits.JSON.ConcurrentSessionsUsed.Valid() {
+		rows = append(rows, []string{"Concurrent Sessions Used", fmt.Sprint(limits.ConcurrentSessionsUsed)})
+	}
 	PrintTableNoPad(rows, true)
 }
 
@@ -501,9 +504,15 @@ var projectsLimitsCmd = &cobra.Command{
 	},
 }
 
+const projectLimitsUsageHelp = `Concurrent Sessions Used counts active on-demand browsers and browser pool
+reservations. Compare it to the project's Max Concurrent Sessions. If there is
+no project override, use Default Project Max Concurrent Sessions from
+'kernel org limits get' instead.`
+
 var projectsLimitsGetCmd = &cobra.Command{
 	Use:   "get <id-or-name>",
-	Short: "Get project limit overrides",
+	Short: "Get project limit overrides and current browser usage",
+	Long:  "Show project limit overrides and current concurrent browser usage.\n\n" + projectLimitsUsageHelp,
 	Args:  cobra.ExactArgs(1),
 	RunE:  runProjectsLimitsGet,
 }
@@ -511,13 +520,15 @@ var projectsLimitsGetCmd = &cobra.Command{
 var projectsLimitsSetCmd = &cobra.Command{
 	Use:   "set <id-or-name>",
 	Short: "Set project limit overrides",
+	Long:  "Set project limit overrides and show the updated limits.\n\n" + projectLimitsUsageHelp,
 	Args:  cobra.ExactArgs(1),
 	RunE:  runProjectsLimitsSet,
 }
 
 var projectsGetLimitsCompatCmd = &cobra.Command{
 	Use:    "get-limits <id-or-name>",
-	Short:  "Get project limit overrides",
+	Short:  projectsLimitsGetCmd.Short,
+	Long:   projectsLimitsGetCmd.Long,
 	Hidden: true,
 	Args:   cobra.ExactArgs(1),
 	RunE:   runProjectsLimitsGet,
@@ -525,7 +536,8 @@ var projectsGetLimitsCompatCmd = &cobra.Command{
 
 var projectsSetLimitsCompatCmd = &cobra.Command{
 	Use:    "set-limits <id-or-name>",
-	Short:  "Set project limit overrides",
+	Short:  projectsLimitsSetCmd.Short,
+	Long:   projectsLimitsSetCmd.Long,
 	Hidden: true,
 	Args:   cobra.ExactArgs(1),
 	RunE:   runProjectsLimitsSet,

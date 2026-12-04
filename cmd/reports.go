@@ -211,8 +211,8 @@ func printReportDetail(report *kernel.Report) error {
 var reportsCmd = &cobra.Command{
 	Use:     "reports",
 	Aliases: []string{"report"},
-	Short:   "Submit and inspect typed task reports",
-	Long:    "Submit immutable, schema-validated reports against tasks and list the reports already submitted.",
+	Short:   "Submit, inspect, and query typed task reports",
+	Long:    "Submit immutable, schema-validated reports against tasks, inspect submitted reports, and aggregate reports by data fields.",
 }
 
 var reportsCreateCmd = &cobra.Command{
@@ -238,7 +238,7 @@ var reportsListCmd = &cobra.Command{
 }
 
 func init() {
-	reportsCmd.AddCommand(reportsCreateCmd, reportsGetCmd, reportsListCmd)
+	reportsCmd.AddCommand(reportsCreateCmd, reportsGetCmd, reportsListCmd, newReportsQueryCmd())
 
 	reportsCreateCmd.Flags().String("task-id", "", "ID of the task to report against (required)")
 	reportsCreateCmd.Flags().String("type", "", "Report type name from kernel report-types list (required; maximum 128 characters)")
