@@ -491,7 +491,19 @@ local function create_and_open(cfg, ctx, opts)
     error("kernel browsers create did not return session_id", 0)
   end
   local label = make_label(session_id, browser.name or opts.name, browser.start_url or opts.url)
-  local opened = open_browser_block(cfg, ctx, session_id, label, opts)
+  local ok, opened = pcall(open_browser_block, cfg, ctx, session_id, label, opts)
+  if not ok then
+    -- Don't leave a billed browser running when its pane could not be opened.
+    local del_argv = { cfg.kernel_bin, "browsers", "delete", session_id }
+    if opts.project and opts.project ~= "" then
+      del_argv[#del_argv + 1] = "--project"
+      del_argv[#del_argv + 1] = tostring(opts.project)
+    end
+    local r = rex.exec(del_argv, { timeout = cfg.exec_timeout })
+    local cleanup = (r and r.ok) and "deleted browser " .. session_id
+      or "failed to delete browser " .. session_id .. "; delete it with: kernel browsers delete " .. session_id
+    error(tostring(opened) .. " (" .. cleanup .. ")", 0)
+  end
   return {
     session_id = session_id,
     name = browser.name,

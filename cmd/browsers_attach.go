@@ -13,6 +13,7 @@ import (
 	"github.com/kernel/cli/pkg/browserview"
 	"github.com/kernel/cli/pkg/util"
 	kernel "github.com/kernel/kernel-go-sdk"
+	"github.com/kernel/kernel-go-sdk/shared"
 	"github.com/pkg/browser"
 	"github.com/spf13/cobra"
 )
@@ -38,7 +39,7 @@ Local command prefix: Ctrl+]
 
 	cmd.Flags().Int("fps", 0, "Maximum frames per second (default: 15 local, 8 over SSH)")
 	cmd.Flags().Int("quality", 75, "JPEG screencast quality (1-100)")
-	cmd.Flags().Bool("fit-viewport", false, "Resize the browser viewport to match the terminal pane instead of letterboxing")
+	cmd.Flags().Bool("fit-viewport", false, "Resize the browser's display to match the terminal pane instead of letterboxing (changes the session viewport for all viewers)")
 	cmd.Flags().String("renderer", "auto", "Terminal renderer: 'auto', 'kitty', or 'halfblock'")
 	cmd.Flags().Bool("no-chrome", false, "Hide the top status and URL bar")
 
@@ -176,6 +177,21 @@ func runBrowsersAttach(cmd *cobra.Command, args []string) error {
 		},
 		OnDelete: func(ctx context.Context) error {
 			if err := svc.DeleteByID(ctx, session.SessionID); err != nil && !util.IsNotFound(err) {
+				return util.CleanedUpSdkError{Err: err}
+			}
+			return nil
+		},
+		// Resize the real display (not a CDP emulation override) so screen, window, and page stay consistent.
+		ResizeViewport: func(ctx context.Context, width, height int) error {
+			_, err := svc.Update(ctx, session.SessionID, kernel.BrowserUpdateParams{
+				Viewport: kernel.BrowserUpdateParamsViewport{
+					BrowserViewportParam: shared.BrowserViewportParam{
+						Width:  int64(width),
+						Height: int64(height),
+					},
+				},
+			})
+			if err != nil {
 				return util.CleanedUpSdkError{Err: err}
 			}
 			return nil

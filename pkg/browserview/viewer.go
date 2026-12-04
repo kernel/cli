@@ -30,6 +30,15 @@ const (
 	doubleClickMaxDist = 8.0
 	loneEscFlushDelay  = 25 * time.Millisecond
 	dialTimeout        = 15 * time.Second
+	// reconnectLookupTimeout bounds Options.Reconnect so a stalled API call cannot wedge redials.
+	reconnectLookupTimeout = 10 * time.Second
+	// resizeTimeout bounds Options.ResizeViewport (a Kernel API display resize).
+	resizeTimeout = 15 * time.Second
+	// resizeDebounce coalesces bursts of terminal resize events into one display resize.
+	resizeDebounce = 400 * time.Millisecond
+	// defaultDisplayChromeHeight estimates display pixels not given to the page (tab strip,
+	// toolbar, desktop panel) until it is measured: Kernel's 1920x1080 display yields a 993px page.
+	defaultDisplayChromeHeight = 87
 
 	// initialConnectRetries bounds redials when the first CDP connection fails and Reconnect is set.
 	initialConnectRetries = 5
@@ -83,11 +92,39 @@ type Options struct {
 	// reuse CDPURL), retrying with backoff until it succeeds, the user detaches, or Reconnect
 	// returns ErrSessionGone. When nil, any CDP stream loss ends the viewer.
 	Reconnect func(context.Context) (string, error)
+
+	// ResizeViewport resizes the browser's real display to width x height pixels (for example via
+	// the Kernel API). FitViewport uses it to size the page to the pane; without it FitViewport is
+	// ignored and frames are letterboxed. There is deliberately no CDP Emulation fallback: an
+	// emulated page smaller than its window is a common bot-detection signal.
+	ResizeViewport func(ctx context.Context, width, height int) error
+}
+
+// coalesceMouseMoves drops a pointer move when the very next event is another move, so a burst of
+// motion sends only its latest position.
+func coalesceMouseMoves(events []InputEvent) []InputEvent {
+	if len(events) < 2 {
+		return events
+	}
+	out := events[:0:0]
+	for i, ev := range events {
+		if i+1 < len(events) && isMouseMove(ev) && isMouseMove(events[i+1]) {
+			continue
+		}
+		out = append(out, ev)
+	}
+	return out
+}
+
+func isMouseMove(ev InputEvent) bool {
+	return ev.Kind == EventMouse && ev.MouseAction == "mouseMoved"
 }
 
 // dialViaReconnect resolves the current CDP URL through opts.Reconnect and dials it.
 func dialViaReconnect(ctx context.Context, opts Options) (*CDPClient, error) {
-	wsURL, err := opts.Reconnect(ctx)
+	lookupCtx, lookupCancel := context.WithTimeout(ctx, reconnectLookupTimeout)
+	wsURL, err := opts.Reconnect(lookupCtx)
+	lookupCancel()
 	if err != nil {
 		return nil, err
 	}
@@ -297,6 +334,10 @@ func Run(ctx context.Context, opts Options) error {
 	if getSize == nil {
 		getSize = func() TermSize { return queryTermSize(int(opts.Stdin.Fd())) }
 	}
+	// Watch for resizes before the first size read: a pane that is still being laid out (as Rex
+	// does right after creating a block) must not lose the resize that follows.
+	resizeCh, stopResize := watchResize()
+	defer stopResize()
 	termSize := getSize()
 
 	var vpW, vpH int
@@ -311,6 +352,10 @@ func Run(ctx context.Context, opts Options) error {
 		vpW, vpH = 1280, 800
 	}
 	layout := ComputeLayout(termSize, vpW, vpH, chromeRows)
+
+	fitViewport := opts.FitViewport && opts.ResizeViewport != nil
+	displayW, displayH := 0, 0
+	displayChromeH := defaultDisplayChromeHeight
 
 	statusText := "live"
 	var lastFrameAt time.Time
@@ -339,19 +384,59 @@ func Run(ctx context.Context, opts Options) error {
 		}
 	}
 
+	// fitDisplay resizes the browser's real display so the page area matches the pane. It never
+	// emulates device metrics: an emulated page smaller than its window is a bot-detection signal,
+	// while a real resize keeps screen, window, and page sizes consistent. The display includes
+	// Chrome's own UI, so the requested height adds the learned browser-chrome overhead.
+	fitDisplay := func() {
+		if !fitViewport || layout.AvailW < 64 || layout.AvailH < 64 {
+			return
+		}
+		wantW, wantH := layout.AvailW, layout.AvailH
+		resize := func(screenW, screenH int) bool {
+			if screenW == displayW && screenH == displayH {
+				return true
+			}
+			if err := withRPC(resizeTimeout, func(rctx context.Context) error {
+				return opts.ResizeViewport(rctx, screenW, screenH)
+			}); err != nil {
+				statusText = "viewport resize failed"
+				return false
+			}
+			displayW, displayH = screenW, screenH
+			return true
+		}
+		if !resize(wantW, wantH+displayChromeH) {
+			return
+		}
+		var pageW, pageH int
+		_ = withRPC(rpcTimeout, func(rctx context.Context) error {
+			var merr error
+			pageW, pageH, merr = cdp.GetLayoutMetrics(rctx)
+			return merr
+		})
+		// Learn the real chrome overhead once the window has taken the new width, and correct once.
+		if pageW == displayW && pageH > 0 && pageH != wantH {
+			if overhead := displayH - pageH; overhead >= 0 && overhead != displayChromeH {
+				displayChromeH = overhead
+				if resize(wantW, wantH+displayChromeH) {
+					_ = withRPC(rpcTimeout, func(rctx context.Context) error {
+						var merr error
+						pageW, pageH, merr = cdp.GetLayoutMetrics(rctx)
+						return merr
+					})
+				}
+			}
+		}
+		if pageW > 0 && pageH > 0 {
+			vpW, vpH = pageW, pageH
+			layout = ComputeLayout(termSize, vpW, vpH, chromeRows)
+		}
+	}
+
 	startStreamOn := func(sessionID string) (nextVPW, nextVPH int, nextLayout Layout, err error) {
 		nextLayout = layout
 		nextVPW, nextVPH = vpW, vpH
-		if opts.FitViewport && nextLayout.AvailW >= 64 && nextLayout.AvailH >= 64 {
-			if verr := withRPC(rpcTimeout, func(rctx context.Context) error {
-				return cdp.SetViewportOn(rctx, sessionID, nextLayout.AvailW, nextLayout.AvailH)
-			}); verr != nil {
-				statusText = "viewport resize failed"
-			} else {
-				nextVPW, nextVPH = nextLayout.AvailW, nextLayout.AvailH
-				nextLayout = ComputeLayout(termSize, nextVPW, nextVPH, chromeRows)
-			}
-		}
 		if serr := withRPC(rpcTimeout, func(rctx context.Context) error {
 			return cdp.StartScreencastOn(rctx, sessionID, opts.Quality, nextLayout.DrawW, nextLayout.DrawH)
 		}); serr != nil {
@@ -370,6 +455,7 @@ func Run(ctx context.Context, opts Options) error {
 		vpW, vpH, layout = nvW, nvH, nLayout
 		return nil
 	}
+	fitDisplay()
 	if err := startStream(); err != nil {
 		if ctx.Err() != nil {
 			exitedCleanly = true
@@ -388,8 +474,6 @@ func Run(ctx context.Context, opts Options) error {
 		Msg:      displaySessionLabel(opts.SessionID, opts.SessionName),
 	}))
 
-	resizeCh, stopResize := watchResize()
-	defer stopResize()
 
 	// Read stdin through a cancelable reader and stop it before returning. A reader left blocked
 	// on the terminal would swallow replies meant for whatever runs next, such as the background
@@ -622,6 +706,7 @@ func Run(ctx context.Context, opts Options) error {
 	writeStr(renderChrome())
 
 	handleInputEvents := func(events []InputEvent, fallbackAt time.Time) (exitNow bool, err error) {
+		events = coalesceMouseMoves(events)
 		chromeDirty := false
 		eventBlockedForTab := func(ev InputEvent) bool {
 			if awaitingTabFrame {
@@ -643,7 +728,7 @@ func Run(ctx context.Context, opts Options) error {
 					urlEditMode = false
 					urlSelected = false
 					syncChromeLayout()
-					if submitted {
+					if submitted && connected {
 						target := normalizeNavURL(urlBuf.String())
 						if target != "" {
 							isLoading = true
@@ -916,6 +1001,26 @@ func Run(ctx context.Context, opts Options) error {
 	}
 	defer reconnectTimer.Stop()
 
+	fitTimer := time.NewTimer(time.Hour)
+	if !fitTimer.Stop() {
+		select {
+		case <-fitTimer.C:
+		default:
+		}
+	}
+	defer fitTimer.Stop()
+	fitTimerArmed := false
+	armFitTimer := func() {
+		if fitTimerArmed && !fitTimer.Stop() {
+			select {
+			case <-fitTimer.C:
+			default:
+			}
+		}
+		fitTimer.Reset(resizeDebounce)
+		fitTimerArmed = true
+	}
+
 	loseConnection := func() {
 		if !connected {
 			return
@@ -924,6 +1029,12 @@ func Run(ctx context.Context, opts Options) error {
 		connected = false
 		cdpEvents = nil
 		isLoading = false
+		// Leave URL editing so detach/delete commands are not swallowed while reconnecting.
+		if urlEditMode {
+			urlEditMode = false
+			urlSelected = false
+			syncChromeLayout()
+		}
 		reconnectAttempt = 0
 		reconnectDelay = reconnectInitialDelay
 		resetFrameThrottle()
@@ -1017,7 +1128,10 @@ func Run(ctx context.Context, opts Options) error {
 			if opts.Renderer == RendererKitty {
 				writeStr(DeleteKittyImage())
 			}
-			if connected {
+			if fitViewport {
+				// Each display resize is an API call; wait for the pane to settle first.
+				armFitTimer()
+			} else if connected {
 				_ = withRPC(rpcTimeout, cdp.StopScreencast)
 				_ = startStream()
 			}
@@ -1026,6 +1140,19 @@ func Run(ctx context.Context, opts Options) error {
 			} else {
 				writeStr(renderChrome())
 			}
+
+		case <-fitTimer.C:
+			fitTimerArmed = false
+			fitDisplay()
+			if connected && !paused {
+				_ = withRPC(rpcTimeout, cdp.StopScreencast)
+				_ = startStream()
+			}
+			writeStr("\x1b[2J")
+			if opts.Renderer == RendererKitty {
+				writeStr(DeleteKittyImage())
+			}
+			writeStr(renderChrome())
 
 		case chunk := <-stdinCh:
 			exitNow, err := processStdinChunk(chunk)
@@ -1069,6 +1196,8 @@ func Run(ctx context.Context, opts Options) error {
 			cdpEvents = cdp.Events()
 			connected = true
 			if paused {
+				// Connected again: clear the "Reconnecting" working state even though frames stay paused.
+				markLive()
 				statusText = "paused"
 				writeStr(renderChrome())
 				continue

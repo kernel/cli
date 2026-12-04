@@ -23,12 +23,38 @@ type flakyCDPServer struct {
 	srv         *httptest.Server
 	conns       atomic.Int32
 	screencasts atomic.Int32
+	// dropNow closes the current connection on demand (in addition to dropConns).
+	dropNow chan struct{}
+	// layout is the page size Page.getLayoutMetrics reports.
+	layoutMu sync.Mutex
+	layoutW  int
+	layoutH  int
+	// methods records every CDP method received, in order.
+	methodsMu sync.Mutex
+	methods   []string
+}
+
+func (f *flakyCDPServer) setLayout(w, h int) {
+	f.layoutMu.Lock()
+	f.layoutW, f.layoutH = w, h
+	f.layoutMu.Unlock()
+}
+
+func (f *flakyCDPServer) sawMethod(m string) bool {
+	f.methodsMu.Lock()
+	defer f.methodsMu.Unlock()
+	for _, got := range f.methods {
+		if got == m {
+			return true
+		}
+	}
+	return false
 }
 
 func newFlakyCDPServer(t *testing.T, dropConns int32) *flakyCDPServer {
 	t.Helper()
 	b64Frame := base64.StdEncoding.EncodeToString(makeTestJPEG(t, 80, 48))
-	f := &flakyCDPServer{}
+	f := &flakyCDPServer{dropNow: make(chan struct{}, 1), layoutW: 800, layoutH: 480}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		connN := f.conns.Add(1)
 		conn, err := websocket.Accept(w, r, nil)
@@ -36,6 +62,15 @@ func newFlakyCDPServer(t *testing.T, dropConns int32) *flakyCDPServer {
 			return
 		}
 		defer conn.Close(websocket.StatusNormalClosure, "")
+		connCtx, connCancel := context.WithCancel(r.Context())
+		defer connCancel()
+		go func() {
+			select {
+			case <-f.dropNow:
+				_ = conn.Close(websocket.StatusGoingAway, "control surfaces disabled")
+			case <-connCtx.Done():
+			}
+		}()
 		for {
 			_, data, err := conn.Read(r.Context())
 			if err != nil {
@@ -46,6 +81,9 @@ func newFlakyCDPServer(t *testing.T, dropConns int32) *flakyCDPServer {
 				Method string `json:"method"`
 			}
 			_ = json.Unmarshal(data, &req)
+			f.methodsMu.Lock()
+			f.methods = append(f.methods, req.Method)
+			f.methodsMu.Unlock()
 			var res any = map[string]any{}
 			switch req.Method {
 			case "Target.getTargets":
@@ -53,7 +91,9 @@ func newFlakyCDPServer(t *testing.T, dropConns int32) *flakyCDPServer {
 			case "Target.attachToTarget":
 				res = map[string]any{"sessionId": "s1"}
 			case "Page.getLayoutMetrics":
-				res = map[string]any{"cssVisualViewport": map[string]any{"clientWidth": 800, "clientHeight": 480}}
+				f.layoutMu.Lock()
+				res = map[string]any{"cssVisualViewport": map[string]any{"clientWidth": f.layoutW, "clientHeight": f.layoutH}}
+				f.layoutMu.Unlock()
 			}
 			b, _ := json.Marshal(map[string]any{"id": req.ID, "result": res})
 			_ = conn.Write(r.Context(), websocket.MessageText, b)

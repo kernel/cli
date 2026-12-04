@@ -65,7 +65,7 @@ rex do kernel_attach session_id=<session_id> placement=layer --json
 - `vaults` — single vault name/ID or comma-separated list (`vaults=v1,v2`)
 - `captcha_solver=true`, `stealth=true`, `headless=true`, `gpu=true`, `kiosk=true`
 - `region` (`us-east` | `us-west` | `eu-west` | `ap-southeast`), `timeout` (seconds), `viewport` (`1280x800`), `memory`
-- `fit_viewport=true` — resize browser viewport to fill the Rex pane instead of letterboxing
+- `fit_viewport=true` — resize the browser's real display (via the Kernel API, not CDP emulation) to fill the Rex pane instead of letterboxing; the new size applies to every viewer of the session and persists after detach
 - `fps`, `quality`, `no_chrome=true`, `focus=false` (open without stealing focus)
 - Split options: `direction=horizontal|vertical`, `side=after|before`, `ratio=0.5`
 - Layer options: `x`, `y`, `w`, `h` (0..1 fractions of window)

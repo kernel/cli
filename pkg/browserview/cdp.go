@@ -282,6 +282,39 @@ func (c *CDPClient) isSessionVisible(ctx context.Context, sessionID string) bool
 	return err == nil && res.Result.Value
 }
 
+type pageProbe struct {
+	sessionID string
+	visible   bool
+}
+
+// probePageTargets attaches to every candidate and checks its visibility in parallel.
+// Results keep candidate order; sessionID is empty when attaching failed.
+func (c *CDPClient) probePageTargets(ctx context.Context, candidates []targetInfo) []pageProbe {
+	probes := make([]pageProbe, len(candidates))
+	var wg sync.WaitGroup
+	for i, t := range candidates {
+		wg.Add(1)
+		go func(i int, targetID string) {
+			defer wg.Done()
+			var attached struct {
+				SessionID string `json:"sessionId"`
+			}
+			if err := c.callBrowser(ctx, "Target.attachToTarget", map[string]any{
+				"targetId": targetID,
+				"flatten":  true,
+			}, &attached); err != nil || attached.SessionID == "" {
+				return
+			}
+			probes[i] = pageProbe{
+				sessionID: attached.SessionID,
+				visible:   c.isSessionVisible(ctx, attached.SessionID),
+			}
+		}(i, t.TargetID)
+	}
+	wg.Wait()
+	return probes
+}
+
 // AttachActivePage discovers and attaches to the foreground visible page target
 // (or creates one if none exist). Safe to call again after a tab closes.
 func (c *CDPClient) AttachActivePage(ctx context.Context) error {
@@ -387,6 +420,8 @@ func (c *CDPClient) CommitPreparedPage(ctx context.Context, p *PreparedPage) boo
 		_ = c.call(ctx, prevSessionID, "Page.stopScreencast", nil, nil)
 		_ = c.callBrowser(ctx, "Target.detachFromTarget", map[string]any{"sessionId": prevSessionID}, nil)
 	}
+	// Bring the new tab to the foreground so Chrome stops throttling it and the native live view follows.
+	_ = c.callBrowser(ctx, "Target.activateTarget", map[string]any{"targetId": p.TargetID}, nil)
 	if p.URL != "" {
 		c.emit(CDPEvent{SessionID: p.SessionID, URL: p.URL, Title: p.Title})
 	}
@@ -442,45 +477,37 @@ func (c *CDPClient) attachPage(ctx context.Context, excludeID string, probeVisib
 			chosenURL = t.URL
 			chosenTitle = t.Title
 		} else {
-			// Probe multiple page targets via document.visibilityState to find the foreground tab.
-			var fallbackTarget targetInfo
-			var fallbackSession string
-			for _, t := range candidates {
-				var attached struct {
-					SessionID string `json:"sessionId"`
-				}
-				if aerr := c.callBrowser(ctx, "Target.attachToTarget", map[string]any{
-					"targetId": t.TargetID,
-					"flatten":  true,
-				}, &attached); aerr != nil {
+			// Probe all page targets concurrently via document.visibilityState to find the foreground
+			// tab, so the scan costs one round trip plus one probe timeout regardless of tab count.
+			probes := c.probePageTargets(ctx, candidates)
+			chosen, fallback := -1, -1
+			for i, p := range probes {
+				if p.sessionID == "" {
 					continue
 				}
-				if c.isSessionVisible(ctx, attached.SessionID) {
-					if fallbackSession != "" {
-						_ = c.callBrowser(ctx, "Target.detachFromTarget", map[string]any{"sessionId": fallbackSession}, nil)
-					}
-					chosenID = t.TargetID
-					chosenSession = attached.SessionID
-					chosenURL = t.URL
-					chosenTitle = t.Title
-					break
+				if p.visible && chosen < 0 {
+					chosen = i
 				}
-				if fallbackSession == "" {
-					fallbackTarget = t
-					fallbackSession = attached.SessionID
-				} else {
-					_ = c.callBrowser(ctx, "Target.detachFromTarget", map[string]any{"sessionId": attached.SessionID}, nil)
+				if fallback < 0 {
+					fallback = i
 				}
 			}
-			if chosenSession == "" {
-				if fallbackSession == "" {
-					return errors.New("failed to attach to any CDP page target")
-				}
-				chosenID = fallbackTarget.TargetID
-				chosenSession = fallbackSession
-				chosenURL = fallbackTarget.URL
-				chosenTitle = fallbackTarget.Title
+			if chosen < 0 {
+				chosen = fallback
 			}
+			if chosen < 0 {
+				return errors.New("failed to attach to any CDP page target")
+			}
+			for i, p := range probes {
+				if i != chosen && p.sessionID != "" {
+					_ = c.callBrowser(ctx, "Target.detachFromTarget", map[string]any{"sessionId": p.sessionID}, nil)
+				}
+			}
+			t := candidates[chosen]
+			chosenID = t.TargetID
+			chosenSession = probes[chosen].sessionID
+			chosenURL = t.URL
+			chosenTitle = t.Title
 		}
 
 		c.setSession(chosenSession, chosenID)
@@ -551,23 +578,6 @@ func (c *CDPClient) GetLayoutMetrics(ctx context.Context) (width, height int, er
 	return w, h, nil
 }
 
-func (c *CDPClient) SetViewport(ctx context.Context, width, height int) error {
-	sid, _ := c.CurrentSession()
-	return c.SetViewportOn(ctx, sid, width, height)
-}
-
-func (c *CDPClient) SetViewportOn(ctx context.Context, sessionID string, width, height int) error {
-	if width < 64 || height < 64 {
-		return fmt.Errorf("viewport %dx%d is below minimum 64x64", width, height)
-	}
-	return c.call(ctx, sessionID, "Emulation.setDeviceMetricsOverride", map[string]any{
-		"width":             width,
-		"height":            height,
-		"deviceScaleFactor": 1,
-		"mobile":            false,
-	}, nil)
-}
-
 func (c *CDPClient) Navigate(ctx context.Context, targetURL string) error {
 	return c.callPage(ctx, "Page.navigate", map[string]any{"url": targetURL}, nil)
 }
@@ -614,6 +624,12 @@ func (c *CDPClient) DispatchMouseEvent(ctx context.Context, ev InputEvent, bx, b
 			params["clickCount"] = clickCount
 		}
 	}
+	// Pointer moves and wheel ticks are high-volume and order-only: send them without waiting for
+	// the response so a burst of motion never stalls the viewer loop on network round trips.
+	if ev.MouseAction == "mouseMoved" || ev.MouseAction == "mouseWheel" {
+		sid, _ := c.CurrentSession()
+		return c.send(ctx, sid, "Input.dispatchMouseEvent", params)
+	}
 	return c.callPage(ctx, "Input.dispatchMouseEvent", params, nil)
 }
 
@@ -650,6 +666,27 @@ func (c *CDPClient) callBrowser(ctx context.Context, method string, params any, 
 func (c *CDPClient) callPage(ctx context.Context, method string, params any, out any) error {
 	sid, _ := c.CurrentSession()
 	return c.call(ctx, sid, method, params, out)
+}
+
+// send writes a command without waiting for its response; readLoop drops the unmatched reply.
+func (c *CDPClient) send(ctx context.Context, sessionID, method string, params any) error {
+	select {
+	case <-c.done:
+		return errors.New("cdp connection closed")
+	default:
+	}
+	payload, err := json.Marshal(cdpRequest{
+		ID:        c.nextID.Add(1),
+		Method:    method,
+		Params:    params,
+		SessionID: sessionID,
+	})
+	if err != nil {
+		return err
+	}
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	return c.conn.Write(ctx, websocket.MessageText, payload)
 }
 
 func (c *CDPClient) call(ctx context.Context, sessionID, method string, params any, out any) error {
@@ -780,7 +817,7 @@ func (c *CDPClient) handleEvent(env cdpEnvelope) {
 	}
 
 	// Read active, target, and pending sessions in one atomic snapshot.
-	activeSession, _, pendingSession, _ := c.sessionSnapshot()
+	activeSession, activeTarget, pendingSession, pendingTarget := c.sessionSnapshot()
 
 	if activeSession != "" && env.SessionID != "" && env.SessionID != activeSession && env.SessionID != pendingSession {
 		return
@@ -822,10 +859,23 @@ func (c *CDPClient) handleEvent(env cdpEnvelope) {
 			loading := true
 			c.emit(CDPEvent{SessionID: evSession, URL: p.Frame.URL, Loading: &loading})
 		}
-	case "Page.frameStartedLoading":
-		loading := true
+	case "Page.frameStartedLoading", "Page.frameStoppedLoading":
+		// Only the main frame drives loading state; a page target's main frame ID is its target ID,
+		// so iframe loads (whose frame IDs differ) are ignored.
+		var p struct {
+			FrameID string `json:"frameId"`
+		}
+		_ = json.Unmarshal(env.Params, &p)
+		evTarget := activeTarget
+		if evSession != "" && evSession == pendingSession {
+			evTarget = pendingTarget
+		}
+		if p.FrameID != "" && evTarget != "" && p.FrameID != evTarget {
+			return
+		}
+		loading := env.Method == "Page.frameStartedLoading"
 		c.emit(CDPEvent{SessionID: evSession, Loading: &loading})
-	case "Page.loadEventFired", "Page.frameStoppedLoading":
+	case "Page.loadEventFired":
 		loading := false
 		c.emit(CDPEvent{SessionID: evSession, Loading: &loading})
 	case "Page.javascriptDialogOpening":

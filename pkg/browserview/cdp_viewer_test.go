@@ -62,7 +62,8 @@ func TestViewerEndToEndMockCDP(t *testing.T) {
 	var mu sync.Mutex
 	var mouseEvents []map[string]any
 	var lastNavURL string
-	var setViewportParams map[string]any
+	var emulationCalled bool
+	var displayResizes [][2]int
 	var ackedFrames []int
 	var finalAttachedTargets []string
 	var openLiveCalled bool
@@ -167,7 +168,7 @@ func TestViewerEndToEndMockCDP(t *testing.T) {
 				})
 			case "Emulation.setDeviceMetricsOverride":
 				mu.Lock()
-				setViewportParams = req.Params
+				emulationCalled = true
 				mu.Unlock()
 				sendResp(map[string]any{})
 			case "Page.startScreencast":
@@ -255,13 +256,19 @@ func TestViewerEndToEndMockCDP(t *testing.T) {
 			FPS:         10,
 			Quality:     75,
 			FitViewport: true,
-			Renderer:    RendererKitty,
-			Stdin:       inR,
-			Stdout:      &outBuf,
-			IsTTY:       &notTTY,
-			IsRemote:    &notRemote,
-			IsRex:       &isRex,
-			SizeFunc:    func() TermSize { return TermSize{Cols: 100, Rows: 40, PixelW: 1000, PixelH: 800} },
+			ResizeViewport: func(_ context.Context, w, h int) error {
+				mu.Lock()
+				displayResizes = append(displayResizes, [2]int{w, h})
+				mu.Unlock()
+				return nil
+			},
+			Renderer: RendererKitty,
+			Stdin:    inR,
+			Stdout:   &outBuf,
+			IsTTY:    &notTTY,
+			IsRemote: &notRemote,
+			IsRex:    &isRex,
+			SizeFunc: func() TermSize { return TermSize{Cols: 100, Rows: 40, PixelW: 1000, PixelH: 800} },
 			OnOpenLive: func(string) error {
 				mu.Lock()
 				openLiveCalled = true
@@ -325,10 +332,11 @@ func TestViewerEndToEndMockCDP(t *testing.T) {
 	assert.Contains(t, ackedFrames, 8)
 	assert.Equal(t, "https://kernel.sh", lastNavURL)
 
-	// --fit-viewport passed full 1000x780.
-	require.NotNil(t, setViewportParams)
-	assert.Equal(t, float64(1000), setViewportParams["width"])
-	assert.Equal(t, float64(780), setViewportParams["height"])
+	// --fit-viewport resizes the real display to the full 1000x780 pane plus browser chrome,
+	// and never emulates device metrics (a bot-detection signal).
+	require.NotEmpty(t, displayResizes)
+	assert.Equal(t, [2]int{1000, 780 + defaultDisplayChromeHeight}, displayResizes[0])
+	assert.False(t, emulationCalled, "fit-viewport must not use Emulation.setDeviceMetricsOverride")
 
 	// Selected foreground tgt-fg first, then switched ONCE to tgt-bg (no jump to tgt-3).
 	assert.Equal(t, []string{"sess-tgt-fg", "sess-tgt-bg"}, finalAttachedTargets)
