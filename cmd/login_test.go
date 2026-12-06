@@ -199,6 +199,45 @@ func TestLoginFlowOptionsUseAuthOverrides(t *testing.T) {
 	assert.Equal(t, "staging-client-id", opts.ClientID)
 }
 
+// An auth URL that is refused is not printed: it may hold credentials.
+func TestLoginDoesNotPrintRefusedAuthURL(t *testing.T) {
+	tests := []struct {
+		name    string
+		authURL string
+		wantErr string
+	}{
+		{name: "userinfo", authURL: "https://user:hunter2@auth.example.invalid", wantErr: "must not contain credentials"},
+		{name: "userinfo over http", authURL: "http://user:hunter2@auth.example.invalid", wantErr: "must not contain credentials"},
+		{name: "userinfo in an unparseable URL", authURL: "https://user:hunter2@auth.example.invalid/\x7f", wantErr: "not a valid URL"},
+		{name: "secret in query", authURL: "https://auth.example.invalid?token=hunter2", wantErr: "query or fragment"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
+			t.Setenv("KERNEL_AUTH_BASE_URL", tt.authURL)
+			require.NoError(t, loginCmd.Flags().Set("force", "true"))
+			t.Cleanup(func() { _ = loginCmd.Flags().Set("force", "false") })
+			output := capturePtermOutput(t)
+
+			err := runLogin(loginCmd, nil)
+			require.ErrorContains(t, err, "authentication failed: invalid auth base URL")
+			require.ErrorContains(t, err, tt.wantErr)
+			renderCommandError(output, fang.Styles{
+				ErrorText: lipgloss.NewStyle(),
+				Program:   fang.Program{Flag: lipgloss.NewStyle()},
+			}, err)
+
+			rendered := output.String()
+			assert.NotContains(t, rendered, "hunter2")
+			assert.NotContains(t, rendered, "user:")
+			assert.NotContains(t, rendered, "Auth URL:")
+			assert.Contains(t, rendered, tt.wantErr)
+		})
+	}
+}
+
 // Plain HTTP to an authorization server on this machine has to be asked for.
 func TestLoginFlowOptionsLoopbackHTTP(t *testing.T) {
 	for value, want := range map[string]bool{

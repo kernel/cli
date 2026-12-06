@@ -6,12 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -82,6 +85,8 @@ func newFakeAuthServer(t *testing.T, polls ...poll) *fakeAuthServer {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		s.mu.Lock()
+		defer s.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(s.authorization)
 	})
 	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
@@ -190,6 +195,9 @@ func newTestFlow(t *testing.T, authBaseURL string) *testFlow {
 	}
 	tf.now = tf.clock.now
 	tf.sleep = tf.clock.sleep
+	// Long enough that the fake browser, which returns at once, is always
+	// heard from.
+	tf.browserWait = time.Minute
 	tf.interactive = func() bool { return true }
 	tf.getenv = func(string) string { return "" }
 	tf.openURL = func(target string) error {
@@ -197,6 +205,15 @@ func newTestFlow(t *testing.T, authBaseURL string) *testFlow {
 		return nil
 	}
 	return tf
+}
+
+// wrapTransport puts wrap around the transport the flow's HTTP client uses.
+func (tf *testFlow) wrapTransport(wrap func(http.RoundTripper) http.RoundTripper) {
+	tf.newClient = func(issuer *url.URL) *http.Client {
+		client := newDeviceHTTPClient(issuer)
+		client.Transport = wrap(client.Transport)
+		return client
+	}
 }
 
 func capturePterm(t *testing.T) *bytes.Buffer {
@@ -252,6 +269,8 @@ func TestValidateAuthBaseURL(t *testing.T) {
 		{name: "empty query", raw: "https://auth.onkernel.com?", wantErr: "query or fragment"},
 		{name: "fragment", raw: "https://auth.onkernel.com#fragment", wantErr: "query or fragment"},
 		{name: "empty fragment", raw: "https://auth.onkernel.com#", wantErr: "query or fragment"},
+		{name: "secret in query", raw: "https://auth.onkernel.com?token=secret", wantErr: "query or fragment"},
+		{name: "secret in query without a host", raw: "https://?token=secret", wantErr: "query or fragment"},
 		{name: "control character", raw: "https://auth.onkernel.com\n", wantErr: "not a valid URL"},
 		{name: "credentials in an unparseable URL", raw: "https://user:secret@auth.onkernel.com\n", wantErr: "not a valid URL"},
 		{name: "credentials without a host", raw: "https://user:secret@", wantErr: "must not contain credentials"},
@@ -532,7 +551,9 @@ func (f *failingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 func TestDeviceFlowRetriesTransportErrors(t *testing.T) {
 	server := newFakeAuthServer(t, tokenPoll(nil))
 	flow := newTestFlow(t, server.URL)
-	flow.client.Transport = &failingTransport{failures: 2, base: http.DefaultTransport}
+	flow.wrapTransport(func(base http.RoundTripper) http.RoundTripper {
+		return &failingTransport{failures: 2, base: base}
+	})
 	if _, err := flow.run(context.Background()); err != nil {
 		t.Fatalf("run() error = %v", err)
 	}
@@ -720,8 +741,11 @@ func TestDeviceFlowBoundsPollsByDeadline(t *testing.T) {
 	server := newFakeAuthServer(t, pendingPoll(), pendingPoll())
 	server.authorization["expires_in"] = 12
 	flow := newTestFlow(t, server.URL)
-	recorder := &deadlineRecorder{base: http.DefaultTransport}
-	flow.client.Transport = recorder
+	recorder := &deadlineRecorder{}
+	flow.wrapTransport(func(base http.RoundTripper) http.RoundTripper {
+		recorder.base = base
+		return recorder
+	})
 
 	if _, err := flow.run(context.Background()); !errors.Is(err, ErrDeviceCodeExpired) {
 		t.Fatalf("run() error = %v, want ErrDeviceCodeExpired", err)
@@ -740,8 +764,11 @@ func TestDeviceFlowBoundsPollsByDeadline(t *testing.T) {
 func TestDeviceFlowBoundsPollsByPollTimeout(t *testing.T) {
 	server := newFakeAuthServer(t, tokenPoll(nil))
 	flow := newTestFlow(t, server.URL)
-	recorder := &deadlineRecorder{base: http.DefaultTransport}
-	flow.client.Transport = recorder
+	recorder := &deadlineRecorder{}
+	flow.wrapTransport(func(base http.RoundTripper) http.RoundTripper {
+		recorder.base = base
+		return recorder
+	})
 
 	if _, err := flow.run(context.Background()); err != nil {
 		t.Fatalf("run() error = %v", err)
@@ -1080,6 +1107,98 @@ func TestNoBrowserOptionReachesDeviceFlow(t *testing.T) {
 	}
 }
 
+// The command that opens the browser can keep running until the browser is
+// closed. The login does not wait for it: polling starts and the login
+// completes while the opener is still running.
+func TestDeviceFlowDoesNotWaitForBrowserOpener(t *testing.T) {
+	server := newFakeAuthServer(t, pendingPoll(), tokenPoll(nil))
+	flow := newTestFlow(t, server.URL)
+	flow.browserWait = 10 * time.Millisecond
+
+	started := make(chan string, 1)
+	release := make(chan struct{})
+	var returned atomic.Bool
+	flow.openURL = func(target string) error {
+		started <- target
+		<-release
+		returned.Store(true)
+		return errors.New("browser closed")
+	}
+	t.Cleanup(func() { close(release) })
+	waiting := false
+	flow.onWaiting = func() { waiting = true }
+
+	type result struct {
+		tokens *TokenStorage
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() {
+		tokens, err := flow.run(context.Background())
+		done <- result{tokens, err}
+	}()
+	var login result
+	select {
+	case login = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("run() is waiting for the browser opener")
+	}
+	if login.err != nil {
+		t.Fatalf("run() error = %v", login.err)
+	}
+	if login.tokens.AccessToken != "access-token" {
+		t.Fatalf("AccessToken = %q", login.tokens.AccessToken)
+	}
+	if got, want := <-started, server.URL+"/oauth/device?user_code="+testUserCode; got != want {
+		t.Fatalf("browser opened %q, want %q", got, want)
+	}
+	if returned.Load() {
+		t.Fatal("the opener returned; the test did not exercise a blocked opener")
+	}
+	if !waiting {
+		t.Fatal("OnWaiting was not called")
+	}
+	if got := server.tokenPolls(); got != 2 {
+		t.Fatalf("token polls = %d, want 2", got)
+	}
+	if strings.Contains(flow.output.String(), "Could not open a browser") {
+		t.Fatalf("reported a browser failure for an opener that is still running:\n%s", flow.output.String())
+	}
+}
+
+// Cancelling the login does not wait for the opener either.
+func TestDeviceFlowCancelDoesNotWaitForBrowserOpener(t *testing.T) {
+	server := newFakeAuthServer(t)
+	flow := newTestFlow(t, server.URL)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	release := make(chan struct{})
+	flow.openURL = func(string) error {
+		cancel()
+		<-release
+		return nil
+	}
+	t.Cleanup(func() { close(release) })
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := flow.run(ctx)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("run() error = %v, want context.Canceled", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("run() is still waiting for the browser opener after cancellation")
+	}
+	if got := server.tokenPolls(); got != 0 {
+		t.Fatalf("token polls = %d, want 0", got)
+	}
+}
+
 // A browser that cannot be opened does not fail the login.
 func TestDeviceFlowBrowserFailureIsNotFatal(t *testing.T) {
 	server := newFakeAuthServer(t, tokenPoll(nil))
@@ -1134,14 +1253,128 @@ func TestDeviceFlowDefaultsToProduction(t *testing.T) {
 	if flow.allowLoopbackHTTP {
 		t.Fatal("plain HTTP on loopback is allowed by default")
 	}
-	if flow.client.CheckRedirect == nil {
-		t.Fatal("device HTTP client follows redirects")
-	}
-	if err := flow.client.CheckRedirect(nil, nil); !errors.Is(err, http.ErrUseLastResponse) {
-		t.Fatalf("CheckRedirect() = %v, want http.ErrUseLastResponse", err)
-	}
 	if flow.pollTimeout != tokenExchangeTimeout {
 		t.Fatalf("pollTimeout = %s, want %s", flow.pollTimeout, tokenExchangeTimeout)
+	}
+	if flow.browserWait != browserLaunchWait {
+		t.Fatalf("browserWait = %s, want %s", flow.browserWait, browserLaunchWait)
+	}
+}
+
+// The device client never follows redirects. Over https it uses the default
+// transport, proxy settings included; over the plain-HTTP loopback seam it
+// connects directly.
+func TestDeviceHTTPClient(t *testing.T) {
+	for _, raw := range []string{"https://auth.onkernel.com", "http://Localhost:8080", "http://127.0.0.1:8080", "http://[::1]:8080"} {
+		t.Run(raw, func(t *testing.T) {
+			issuer, err := validateAuthBaseURL(raw, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := newDeviceHTTPClient(issuer)
+			if client.CheckRedirect == nil {
+				t.Fatal("device HTTP client follows redirects")
+			}
+			if err := client.CheckRedirect(nil, nil); !errors.Is(err, http.ErrUseLastResponse) {
+				t.Fatalf("CheckRedirect() = %v, want http.ErrUseLastResponse", err)
+			}
+			if issuer.Scheme == "https" {
+				if client.Transport != nil {
+					t.Fatalf("https client uses transport %T, want the default transport", client.Transport)
+				}
+				return
+			}
+			transport, ok := client.Transport.(*http.Transport)
+			if !ok {
+				t.Fatalf("http client uses transport %T, want its own *http.Transport", client.Transport)
+			}
+			if transport.Proxy != nil {
+				t.Fatal("http client may use a proxy")
+			}
+			if transport == http.DefaultTransport {
+				t.Fatal("http client changed the default transport")
+			}
+		})
+	}
+}
+
+// With HTTP_PROXY set, a login against http://Localhost still talks to the
+// local authorization server directly: Go only exempts the lowercase name
+// from proxying, and the proxy must never see the device code. The login runs
+// in a child process because the proxy environment is read once per process.
+func TestDeviceFlowIgnoresHTTPProxyOnLoopback(t *testing.T) {
+	if os.Getenv("KERNEL_TEST_DEVICE_FLOW_PROXY_CHILD") == "1" {
+		capturePterm(t)
+		flow := newDeviceFlow(DeviceFlowOptions{NoBrowser: true, AllowLoopbackHTTP: true})
+		clock := &fakeClock{current: time.Now()}
+		flow.now, flow.sleep = clock.now, clock.sleep
+		// Not every machine resolves a mixed-case "Localhost". Only that
+		// name is redirected, so a request sent to the proxy still gets there.
+		flow.newClient = func(issuer *url.URL) *http.Client {
+			client := newDeviceHTTPClient(issuer)
+			client.Transport.(*http.Transport).DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if host, port, err := net.SplitHostPort(addr); err == nil && host == "Localhost" {
+					addr = net.JoinHostPort("127.0.0.1", port)
+				}
+				return (&net.Dialer{}).DialContext(ctx, network, addr)
+			}
+			return client
+		}
+		tokens, err := flow.run(context.Background())
+		if err != nil {
+			t.Fatalf("run() error = %v", err)
+		}
+		if tokens.AccessToken != "access-token" {
+			t.Fatalf("AccessToken = %q", tokens.AccessToken)
+		}
+		return
+	}
+
+	var mu sync.Mutex
+	var proxied []string
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		proxied = append(proxied, r.Method+" "+r.RequestURI)
+		mu.Unlock()
+		http.Error(w, "proxied", http.StatusBadGateway)
+	}))
+	defer proxy.Close()
+
+	server := newFakeAuthServer(t, tokenPoll(nil))
+	issuer := strings.Replace(server.URL, "127.0.0.1", "Localhost", 1)
+	server.mu.Lock()
+	server.authorization["verification_uri"] = issuer + "/oauth/device"
+	server.authorization["verification_uri_complete"] = issuer + "/oauth/device?user_code=" + testUserCode
+	server.mu.Unlock()
+
+	child := exec.Command(os.Args[0], "-test.run=^TestDeviceFlowIgnoresHTTPProxyOnLoopback$")
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		switch strings.ToUpper(name) {
+		case "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY":
+		default:
+			child.Env = append(child.Env, entry)
+		}
+	}
+	child.Env = append(child.Env,
+		"KERNEL_TEST_DEVICE_FLOW_PROXY_CHILD=1",
+		"KERNEL_AUTH_BASE_URL="+issuer,
+		"KERNEL_OAUTH_CLIENT_ID=client-id",
+		"HTTP_PROXY="+proxy.URL,
+		"http_proxy="+proxy.URL,
+	)
+	if output, err := child.CombinedOutput(); err != nil {
+		t.Errorf("login through %s failed: %v\n%s", issuer, err, output)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(proxied) != 0 {
+		t.Fatalf("HTTP_PROXY received %q", proxied)
+	}
+	if server.deviceAuthorizations() != 1 || server.tokenPolls() != 1 {
+		t.Fatalf("authorization server received %d device authorization requests and %d token polls, want 1 and 1",
+			server.deviceAuthorizations(), server.tokenPolls())
 	}
 }
 

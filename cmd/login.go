@@ -52,6 +52,10 @@ func runLogin(cmd *cobra.Command, args []string) error {
 	defer cancel()
 
 	opts := loginFlowOptions(cmd)
+	// The auth URL is shown only once it is known to hold no credentials.
+	if err := auth.ValidateAuthBaseURL(opts.AuthBaseURL, opts.AllowLoopbackHTTP); err != nil {
+		return fmt.Errorf("authentication failed: %w", err)
+	}
 	pterm.Info.Printf("API URL: %s\n", util.GetBaseURL())
 	pterm.Info.Printf("Auth URL: %s\n", opts.AuthBaseURL)
 

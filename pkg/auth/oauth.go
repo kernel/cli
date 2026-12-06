@@ -42,6 +42,10 @@ const (
 	pollBackoffSeed = 5 * time.Second
 	pollBackoffMax  = 30 * time.Second
 
+	// browserLaunchWait is how long a login waits for the command that opens
+	// the browser before it starts polling regardless.
+	browserLaunchWait = time.Second
+
 	// maxOAuthResponseBytes caps how much of a device flow response is read.
 	maxOAuthResponseBytes = 1 << 20
 )
@@ -141,9 +145,15 @@ type deviceFlow struct {
 	allowLoopbackHTTP bool
 	onWaiting         func()
 
-	client *http.Client
+	// newClient builds the HTTP client for the validated authorization
+	// server; client is the one run built.
+	newClient func(issuer *url.URL) *http.Client
+	client    *http.Client
 	// pollTimeout bounds one token poll.
 	pollTimeout time.Duration
+	// browserWait is how long the login waits to learn whether the browser
+	// could be started.
+	browserWait time.Duration
 	now         func() time.Time
 	sleep       func(context.Context, time.Duration) error
 	openURL     func(string) error
@@ -206,8 +216,9 @@ func newDeviceFlow(opts DeviceFlowOptions) *deviceFlow {
 		noBrowser:         opts.NoBrowser,
 		allowLoopbackHTTP: opts.AllowLoopbackHTTP,
 		onWaiting:         opts.OnWaiting,
-		client:            newDeviceHTTPClient(),
+		newClient:         newDeviceHTTPClient,
 		pollTimeout:       tokenExchangeTimeout,
+		browserWait:       browserLaunchWait,
 		now:               time.Now,
 		sleep:             sleepContext,
 		openURL:           browser.OpenURL,
@@ -219,12 +230,25 @@ func newDeviceFlow(opts DeviceFlowOptions) *deviceFlow {
 // newDeviceHTTPClient returns a client that never follows redirects, so a
 // 307 or 308 cannot forward the device code to another origin or to plain
 // HTTP.
-func newDeviceHTTPClient() *http.Client {
-	return &http.Client{
+func newDeviceHTTPClient(issuer *url.URL) *http.Client {
+	client := &http.Client{
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 	}
+	if issuer.Scheme == "http" {
+		// Plain HTTP is accepted only for a server on this machine, so the
+		// requests never go through a proxy: HTTP_PROXY would otherwise
+		// carry the device code off the machine for a host such as
+		// "Localhost" that the proxy bypass rules do not recognize.
+		transport := &http.Transport{}
+		if base, ok := http.DefaultTransport.(*http.Transport); ok {
+			transport = base.Clone()
+		}
+		transport.Proxy = nil
+		client.Transport = transport
+	}
+	return client
 }
 
 func sleepContext(ctx context.Context, d time.Duration) error {
@@ -243,6 +267,7 @@ func (f *deviceFlow) run(ctx context.Context) (*TokenStorage, error) {
 	if err != nil {
 		return nil, err
 	}
+	f.client = f.newClient(issuer)
 
 	authorization, err := f.requestDeviceAuthorization(ctx)
 	if err != nil {
@@ -260,7 +285,7 @@ func (f *deviceFlow) run(ctx context.Context) (*TokenStorage, error) {
 		return nil, err
 	}
 
-	f.prompt(authorization)
+	f.prompt(ctx, authorization)
 	if f.onWaiting != nil {
 		f.onWaiting()
 	}
@@ -276,21 +301,30 @@ func (f *deviceFlow) run(ctx context.Context) (*TokenStorage, error) {
 	return f.tokenStorage(token), nil
 }
 
+// ValidateAuthBaseURL reports whether a login may use authBaseURL as its
+// authorization server, as StartDeviceFlow checks it. A URL that passes holds
+// no credentials, query or fragment, so it can be shown to the user.
+func ValidateAuthBaseURL(authBaseURL string, allowLoopbackHTTP bool) error {
+	_, err := validateAuthBaseURL(authBaseURL, allowLoopbackHTTP)
+	return err
+}
+
 // validateAuthBaseURL checks the authorization server URL before anything is
 // sent to it: the device code is a bearer secret while the login is pending,
 // so it only ever goes to an https origin.
 func validateAuthBaseURL(raw string, allowLoopbackHTTP bool) (*url.URL, error) {
-	// A URL that may hold credentials is not repeated in the error.
+	// A URL that may hold credentials, in its userinfo or its query, is not
+	// repeated in the error.
 	issuer, err := url.Parse(raw)
 	switch {
 	case err != nil:
 		return nil, errors.New("invalid auth base URL: it is not a valid URL")
 	case issuer.User != nil:
 		return nil, errors.New("invalid auth base URL: it must not contain credentials")
+	case strings.ContainsAny(raw, "?#"):
+		return nil, errors.New("invalid auth base URL: it must not contain a query or fragment")
 	case issuer.Hostname() == "":
 		return nil, fmt.Errorf("invalid auth base URL %q: it must be an https URL with a host", raw)
-	case strings.ContainsAny(raw, "?#"):
-		return nil, fmt.Errorf("invalid auth base URL %q: it must not contain a query or fragment", raw)
 	case issuer.Scheme == "https":
 		return issuer, nil
 	case issuer.Scheme == "http" && allowLoopbackHTTP && isLoopbackHost(issuer.Hostname()):
@@ -367,7 +401,7 @@ func (f *deviceFlow) requestDeviceAuthorization(ctx context.Context) (*deviceAut
 
 // prompt prints the code and where to enter it, and opens the verification
 // URL when a browser on this machine is likely to be the user's own.
-func (f *deviceFlow) prompt(authorization *deviceAuthorization) {
+func (f *deviceFlow) prompt(ctx context.Context, authorization *deviceAuthorization) {
 	complete := authorization.VerificationURIComplete
 
 	// With styling off, the code and URL are printed without escape sequences.
@@ -389,8 +423,27 @@ func (f *deviceFlow) prompt(authorization *deviceAuthorization) {
 	if f.noBrowser || !f.interactive() || f.getenv("SSH_CONNECTION") != "" {
 		return
 	}
-	if err := f.openURL(complete); err != nil {
-		pterm.Info.Println("Could not open a browser automatically; open the URL above to continue")
+	f.openBrowser(ctx, complete)
+}
+
+// openBrowser starts the browser without making the login wait for it: the
+// command that opens a URL can keep running for as long as the browser it
+// started. A launch that fails at once is reported; after browserWait the
+// login moves on and the outcome is ignored, so nothing is printed once the
+// caller is waiting.
+func (f *deviceFlow) openBrowser(ctx context.Context, target string) {
+	launched := make(chan error, 1)
+	go func() { launched <- f.openURL(target) }()
+
+	timer := time.NewTimer(f.browserWait)
+	defer timer.Stop()
+	select {
+	case err := <-launched:
+		if err != nil {
+			pterm.Info.Println("Could not open a browser automatically; open the URL above to continue")
+		}
+	case <-timer.C:
+	case <-ctx.Done():
 	}
 }
 
