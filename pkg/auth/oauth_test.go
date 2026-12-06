@@ -1149,7 +1149,13 @@ func TestDeviceFlowDoesNotWaitForBrowserOpener(t *testing.T) {
 	if login.tokens.AccessToken != "access-token" {
 		t.Fatalf("AccessToken = %q", login.tokens.AccessToken)
 	}
-	if got, want := <-started, server.URL+"/oauth/device?user_code="+testUserCode; got != want {
+	var got string
+	select {
+	case got = <-started:
+	case <-time.After(time.Second):
+		t.Fatal("browser opener was not launched")
+	}
+	if want := server.URL + "/oauth/device?user_code=" + testUserCode; got != want {
 		t.Fatalf("browser opened %q, want %q", got, want)
 	}
 	if returned.Load() {

@@ -209,6 +209,7 @@ func TestLoginDoesNotPrintRefusedAuthURL(t *testing.T) {
 		{name: "userinfo", authURL: "https://user:hunter2@auth.example.invalid", wantErr: "must not contain credentials"},
 		{name: "userinfo over http", authURL: "http://user:hunter2@auth.example.invalid", wantErr: "must not contain credentials"},
 		{name: "userinfo in an unparseable URL", authURL: "https://user:hunter2@auth.example.invalid/\x7f", wantErr: "not a valid URL"},
+		{name: "userinfo in an opaque URL", authURL: "https:user:hunter2@auth.example.invalid", wantErr: "https URL with a host"},
 		{name: "secret in query", authURL: "https://auth.example.invalid?token=hunter2", wantErr: "query or fragment"},
 	}
 	for _, tt := range tests {

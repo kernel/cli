@@ -313,8 +313,8 @@ func ValidateAuthBaseURL(authBaseURL string, allowLoopbackHTTP bool) error {
 // sent to it: the device code is a bearer secret while the login is pending,
 // so it only ever goes to an https origin.
 func validateAuthBaseURL(raw string, allowLoopbackHTTP bool) (*url.URL, error) {
-	// A URL that may hold credentials, in its userinfo or its query, is not
-	// repeated in the error.
+	// Never echo the raw URL in validation errors: a malformed or opaque URL
+	// may hold credentials.
 	issuer, err := url.Parse(raw)
 	switch {
 	case err != nil:
@@ -324,13 +324,13 @@ func validateAuthBaseURL(raw string, allowLoopbackHTTP bool) (*url.URL, error) {
 	case strings.ContainsAny(raw, "?#"):
 		return nil, errors.New("invalid auth base URL: it must not contain a query or fragment")
 	case issuer.Hostname() == "":
-		return nil, fmt.Errorf("invalid auth base URL %q: it must be an https URL with a host", raw)
+		return nil, errors.New("invalid auth base URL: it must be an https URL with a host")
 	case issuer.Scheme == "https":
 		return issuer, nil
 	case issuer.Scheme == "http" && allowLoopbackHTTP && isLoopbackHost(issuer.Hostname()):
 		return issuer, nil
 	default:
-		return nil, fmt.Errorf("invalid auth base URL %q: it must use https", raw)
+		return nil, errors.New("invalid auth base URL: it must use https")
 	}
 }
 
