@@ -434,26 +434,16 @@ func Run(ctx context.Context, opts Options) error {
 		}
 	}
 
-	startStreamOn := func(sessionID string) (nextVPW, nextVPH int, nextLayout Layout, err error) {
-		nextLayout = layout
-		nextVPW, nextVPH = vpW, vpH
-		if serr := withRPC(rpcTimeout, func(rctx context.Context) error {
-			return cdp.StartScreencastOn(rctx, sessionID, opts.Quality, nextLayout.DrawW, nextLayout.DrawH)
-		}); serr != nil {
-			return 0, 0, Layout{}, serr
-		}
-		return nextVPW, nextVPH, nextLayout, nil
+	startStreamOn := func(sessionID string) error {
+		return withRPC(rpcTimeout, func(rctx context.Context) error {
+			return cdp.StartScreencastOn(rctx, sessionID, opts.Quality, layout.DrawW, layout.DrawH)
+		})
 	}
 
 	startStream := func() error {
 		resetFrameThrottle()
 		sid, _ := cdp.CurrentSession()
-		nvW, nvH, nLayout, err := startStreamOn(sid)
-		if err != nil {
-			return err
-		}
-		vpW, vpH, layout = nvW, nvH, nLayout
-		return nil
+		return startStreamOn(sid)
 	}
 	fitDisplay()
 	if err := startStream(); err != nil {
@@ -473,7 +463,6 @@ func Run(ctx context.Context, opts Options) error {
 		Progress: -1,
 		Msg:      displaySessionLabel(opts.SessionID, opts.SessionName),
 	}))
-
 
 	// Read stdin through a cancelable reader and stop it before returning. A reader left blocked
 	// on the terminal would swallow replies meant for whatever runs next, such as the background
@@ -804,9 +793,8 @@ func Run(ctx context.Context, opts Options) error {
 					if perr != nil {
 						statusText = "tab switch failed"
 					} else if prep != nil {
-						// Start screencast on replacement and keep probe dimensions local until commit succeeds.
-						nvW, nvH, nLayout, serr := startStreamOn(prep.SessionID)
-						if serr != nil {
+						// Start screencast on the replacement before stopping/detaching the active session.
+						if serr := startStreamOn(prep.SessionID); serr != nil {
 							_ = withRPC(rpcTimeout, func(rctx context.Context) error {
 								cdp.AbortPreparedPage(rctx, prep)
 								return nil
@@ -821,7 +809,6 @@ func Run(ctx context.Context, opts Options) error {
 							if !committed {
 								statusText = "tab switch failed"
 							} else {
-								vpW, vpH, layout = nvW, nvH, nLayout
 								paused = false
 								isLoading = false
 								resetTabDisplay()
@@ -1143,8 +1130,11 @@ func Run(ctx context.Context, opts Options) error {
 
 		case <-fitTimer.C:
 			fitTimerArmed = false
+			if !connected {
+				continue
+			}
 			fitDisplay()
-			if connected && !paused {
+			if !paused {
 				_ = withRPC(rpcTimeout, cdp.StopScreencast)
 				_ = startStream()
 			}
