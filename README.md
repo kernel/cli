@@ -85,7 +85,7 @@ The easiest way to authenticate is using OAuth:
 kernel login
 ```
 
-This opens your browser to complete the authentication flow. Choose organization-wide access or restrict the login to one project. Your credentials are securely stored, automatically refreshed, and retain the selected scope until you log in again.
+This prints a one-time code and a URL, and opens the URL in your browser when it can. Sign in there, confirm the code matches the one in your terminal, and approve the login. On a remote or headless machine, or with `--no-browser`, open the URL on any device instead. Choose organization-wide access or restrict the login to one project. Your credentials are securely stored, automatically refreshed, and retain the selected scope until you log in again.
 
 ### API Key
 
@@ -224,7 +224,7 @@ kernel search contents srch_01jsearchresult --limit 3 --content-source browser
 
 ### Authentication
 
-- `kernel login [--force]` - Login via OAuth 2.0
+- `kernel login [--force] [--no-browser]` - Login via OAuth 2.0 with a one-time code; `--no-browser` prints the login URL without opening a browser
 - `kernel logout` - Clear stored credentials
 - `kernel auth` - Check authentication status and which credential is in use (API key, workload identity or saved login)
 
