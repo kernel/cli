@@ -185,9 +185,11 @@ func TestMarshalProjectsListJSON_EmptyPage(t *testing.T) {
 func TestProjectsLimitsGet_DefaultOutput(t *testing.T) {
 	buf := capturePtermOutput(t)
 	limits := &kernel.ProjectLimits{
+		ConcurrentSessionsUsed:   4,
 		MaxConcurrentSessions:    10,
 		MaxConcurrentInvocations: 5,
 	}
+	limits.JSON.ConcurrentSessionsUsed = respjson.NewField("4")
 	limits.JSON.MaxConcurrentSessions = respjson.NewField("10")
 	limits.JSON.MaxConcurrentInvocations = respjson.NewField("5")
 
@@ -207,6 +209,19 @@ func TestProjectsLimitsGet_DefaultOutput(t *testing.T) {
 	assert.Contains(t, out, "Max Concurrent Sessions")
 	assert.Contains(t, out, "10")
 	assert.Contains(t, out, "unlimited")
+	assert.Regexp(t, `Concurrent Sessions Used\s+\|\s+4\b`, pterm.RemoveColorFromString(out))
+}
+
+func TestRenderProjectLimits_UsagePresence(t *testing.T) {
+	buf := capturePtermOutput(t)
+	limits := &kernel.ProjectLimits{}
+	renderProjectLimits(limits)
+	assert.NotContains(t, buf.String(), "Concurrent Sessions Used")
+
+	buf.Reset()
+	limits.JSON.ConcurrentSessionsUsed = respjson.NewField("0")
+	renderProjectLimits(limits)
+	assert.Regexp(t, `Concurrent Sessions Used\s+\|\s+0\b`, pterm.RemoveColorFromString(buf.String()))
 }
 
 func TestProjectsLimitsGet_InvalidOutput(t *testing.T) {
