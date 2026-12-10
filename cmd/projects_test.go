@@ -3,15 +3,18 @@ package cmd
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"github.com/kernel/cli/pkg/util"
 	"github.com/kernel/kernel-go-sdk"
 	"github.com/kernel/kernel-go-sdk/option"
 	"github.com/kernel/kernel-go-sdk/packages/pagination"
 	"github.com/kernel/kernel-go-sdk/packages/respjson"
 	"github.com/pterm/pterm"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -185,10 +188,12 @@ func TestMarshalProjectsListJSON_EmptyPage(t *testing.T) {
 func TestProjectsLimitsGet_DefaultOutput(t *testing.T) {
 	buf := capturePtermOutput(t)
 	limits := &kernel.ProjectLimits{
-		ConcurrentSessionsUsed:   4,
-		MaxConcurrentSessions:    10,
-		MaxConcurrentInvocations: 5,
+		ConcurrentSessionsUsed:     4,
+		MaxConcurrentSessions:      10,
+		MaxConcurrentInvocations:   5,
+		MaxBrowserCreatesPerMinute: 60,
 	}
+	limits.JSON.MaxBrowserCreatesPerMinute = respjson.NewField("60")
 	limits.JSON.ConcurrentSessionsUsed = respjson.NewField("4")
 	limits.JSON.MaxConcurrentSessions = respjson.NewField("10")
 	limits.JSON.MaxConcurrentInvocations = respjson.NewField("5")
@@ -210,6 +215,7 @@ func TestProjectsLimitsGet_DefaultOutput(t *testing.T) {
 	assert.Contains(t, out, "10")
 	assert.Contains(t, out, "unlimited")
 	assert.Regexp(t, `Concurrent Sessions Used\s+\|\s+4\b`, pterm.RemoveColorFromString(out))
+	assert.Regexp(t, `Max Browser Creates Per Minute\s+\|\s+60\b`, pterm.RemoveColorFromString(out))
 }
 
 func TestRenderProjectLimits_UsagePresence(t *testing.T) {
@@ -292,6 +298,50 @@ func TestProjectsLimitsSet_Success(t *testing.T) {
 	out := buf.String()
 	assert.Contains(t, out, "Project limits updated")
 	assert.Contains(t, out, "7")
+}
+
+func TestProjectsLimitsSet_BrowserCreationRate(t *testing.T) {
+	for _, cmd := range []*cobra.Command{projectsLimitsSetCmd, projectsSetLimitsCompatCmd} {
+		require.NotNil(t, cmd.Flags().Lookup("max-browser-creates-per-minute"))
+	}
+	for _, tc := range []struct {
+		name, body, wantErr string
+		args                []string
+	}{
+		{name: "set cap", body: `{"max_browser_creates_per_minute":60}`, args: []string{"--max-browser-creates-per-minute=60"}},
+		{name: "remove cap", body: `{"max_browser_creates_per_minute":0}`, args: []string{"--max-browser-creates-per-minute=0"}},
+		{name: "omit cap", body: `{"max_pooled_sessions":2}`, args: []string{"--max-pooled-sessions=2"}},
+		{name: "invalid cap", wantErr: "--max-browser-creates-per-minute must be non-negative", args: []string{"--max-browser-creates-per-minute=-1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			capturePtermOutput(t)
+			calls := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				assert.Equal(t, http.MethodPatch, r.Method)
+				assert.Equal(t, "/org/projects/test-project/limits", r.URL.Path)
+				body, err := io.ReadAll(r.Body)
+				assert.NoError(t, err)
+				assert.JSONEq(t, tc.body, string(body))
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"max_browser_creates_per_minute":null}`)
+			}))
+			t.Cleanup(srv.Close)
+			client := kernel.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("test"))
+			cmd := &cobra.Command{Use: "set"}
+			cmd.SetContext(context.WithValue(context.Background(), util.KernelClientKey, client))
+			addProjectsLimitsSetFlags(cmd)
+			require.NoError(t, cmd.ParseFlags(tc.args))
+			err := runProjectsLimitsSet(cmd, []string{"test-project"})
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				assert.Zero(t, calls)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, 1, calls)
+		})
+	}
 }
 
 // The API resolves project path parameters by ID or by name, so every project

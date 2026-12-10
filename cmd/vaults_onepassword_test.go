@@ -256,6 +256,7 @@ func TestOnePasswordFillOutcomes(t *testing.T) {
 		{200, `{"type":"fill","status":"completed","fields":[]}`, "invalid 1pw_fill result", ""},
 		{403, `{"code":"destination_denied","message":"page is outside the approved login origin"}`, "destination_denied (http 403)", ""},
 		{409, `{"code":"conflict","message":"not ready"}`, "nothing was submitted", ""},
+		{409, `{"code":"network_telemetry_enabled","message":"secret-echo"}`, "nothing was filled or submitted; turn off network capture with 'kernel browsers update <browser-id> --telemetry=network=false'", ""},
 		{429, `{"code":"rate_limited","message":"slow down"}`, "may have been filled or submitted", ""},
 		{503, `{"code":"provider_unavailable","message":"unavailable"}`, "not available in this deployment", ""},
 		{500, `{"code":"internal_error","message":"secret-echo"}`, "may have been filled or submitted", ""},
@@ -373,6 +374,8 @@ func TestCredentialHelpPresentsBothPaths(t *testing.T) {
 	for _, want := range []string{"append &return_url=<URL-encoded URL>", "every 2 seconds", "20 seconds for its first scheduled", "429 Retry-After", "after 3 minutes", "expired returns", "unknown is treated as failed"} {
 		assert.Contains(t, invoke.Long, want)
 	}
+	assert.Contains(t, invoke.Long, "network_telemetry_enabled")
+	assert.Contains(t, invoke.Long, "--telemetry=network=false")
 	assert.Contains(t, invoke.Long, "optional access_token_expires_at (RFC3339)")
 	assert.Contains(t, invoke.Long, "ends the account's 1Password")
 	assert.Contains(t, invoke.Long, "provider_revocation_pending")

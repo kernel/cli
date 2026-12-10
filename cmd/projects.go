@@ -74,11 +74,12 @@ type ProjectsLimitsGetInput struct {
 }
 
 type ProjectsLimitsSetInput struct {
-	Identifier               string
-	MaxConcurrentSessions    Int64Flag
-	MaxConcurrentInvocations Int64Flag
-	MaxPooledSessions        Int64Flag
-	Output                   string
+	Identifier                 string
+	MaxConcurrentSessions      Int64Flag
+	MaxConcurrentInvocations   Int64Flag
+	MaxPooledSessions          Int64Flag
+	MaxBrowserCreatesPerMinute Int64Flag
+	Output                     string
 }
 
 func (c ProjectsCmd) List(ctx context.Context, in ProjectsListInput) error {
@@ -312,6 +313,12 @@ func (c ProjectsCmd) LimitsSet(ctx context.Context, in ProjectsLimitsSetInput) e
 		}
 		inner.MaxPooledSessions = param.NewOpt(in.MaxPooledSessions.Value)
 	}
+	if in.MaxBrowserCreatesPerMinute.Set {
+		if in.MaxBrowserCreatesPerMinute.Value < 0 {
+			return fmt.Errorf("--max-browser-creates-per-minute must be non-negative (got %d); use 0 to remove the cap", in.MaxBrowserCreatesPerMinute.Value)
+		}
+		inner.MaxBrowserCreatesPerMinute = param.NewOpt(in.MaxBrowserCreatesPerMinute.Value)
+	}
 
 	params := kernel.ProjectLimitUpdateParams{
 		UpdateProjectLimitsRequest: inner,
@@ -346,6 +353,7 @@ func renderProjectLimits(limits *kernel.ProjectLimits) {
 		{"Max Concurrent Sessions", formatProjectLimitValue(limits.MaxConcurrentSessions, limits.JSON.MaxConcurrentSessions)},
 		{"Max Concurrent Invocations", formatProjectLimitValue(limits.MaxConcurrentInvocations, limits.JSON.MaxConcurrentInvocations)},
 		{"Max Pooled Sessions", formatProjectLimitValue(limits.MaxPooledSessions, limits.JSON.MaxPooledSessions)},
+		{"Max Browser Creates Per Minute", formatProjectLimitValue(limits.MaxBrowserCreatesPerMinute, limits.JSON.MaxBrowserCreatesPerMinute)},
 	}
 	if limits.JSON.ConcurrentSessionsUsed.Valid() {
 		rows = append(rows, []string{"Concurrent Sessions Used", fmt.Sprint(limits.ConcurrentSessionsUsed)})
@@ -443,7 +451,8 @@ func runProjectsLimitsSet(cmd *cobra.Command, args []string) error {
 			Set:   cmd.Flags().Changed("max-pooled-sessions"),
 			Value: maxPooledSessions,
 		},
-		Output: output,
+		MaxBrowserCreatesPerMinute: readInt64Flag(cmd.Flags(), "max-browser-creates-per-minute"),
+		Output:                     output,
 	})
 }
 
@@ -451,6 +460,7 @@ func addProjectsLimitsSetFlags(cmd *cobra.Command) {
 	cmd.Flags().Int64("max-concurrent-sessions", 0, "Maximum concurrent browser sessions (0 to remove cap)")
 	cmd.Flags().Int64("max-concurrent-invocations", 0, "Maximum concurrent app invocations (0 to remove cap)")
 	cmd.Flags().Int64("max-pooled-sessions", 0, "Maximum pooled sessions capacity (0 to remove cap)")
+	cmd.Flags().Int64("max-browser-creates-per-minute", 0, "Maximum browser creations per minute for this project; use 0 to remove the project cap, or omit to leave unchanged")
 	addJSONOutputFlag(cmd)
 }
 
@@ -507,7 +517,9 @@ var projectsLimitsCmd = &cobra.Command{
 const projectLimitsUsageHelp = `Concurrent Sessions Used counts active on-demand browsers and browser pool
 reservations. Compare it to the project's Max Concurrent Sessions. If there is
 no project override, use Default Project Max Concurrent Sessions from
-'kernel org limits get' instead.`
+'kernel org limits get' instead.
+
+A project with no browser creation rate cap is still subject to organization-level rate limits.`
 
 var projectsLimitsGetCmd = &cobra.Command{
 	Use:   "get <id-or-name>",

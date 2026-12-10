@@ -224,14 +224,18 @@ each vault has its own key; it is created on first request and may be cached.`,
 	invoke := &cobra.Command{Use: "invoke <vault> <key> <operation>", Short: "invoke an operation advertised by an item", Args: cobra.ExactArgs(3), PreRunE: vaultPreRun,
 		Long: `retrieve the item and invoke only an operation listed in available_operations.
 collect returns a time-scoped url for the full credential form without clearing values.
-authorize sends {"type":"authorize"} for payment authorization. for a KERNEL card, add
---browser-id alone (no --page-url) to name the browser that will pay: cards whose
-cardholder enters a fresh CVC on an encrypting card form try to route that browser through
-the card vault's proxy as soon as the CVC is entered, so authorize before the browser opens
-the payment step and wait until fill is advertised before opening it. for a Link card or
-payment_request, or a Shop Pay card, at the final checkout page, add --browser-id and
---page-url (both or neither) to send browser_id and page_url; see provider flows below.
-read the operation description and follow any approval requirements before invoking.
+authorize uses the existing purchase spec. invoke it only after explicit user approval
+and when the item advertises it. it does not take card-form fields or selectors.
+for a KERNEL or VGS card, use --browser-id without --page-url to name the browser
+that will pay. that browser must already have the vault attached. KERNEL tries to
+set up the card vault's proxy as soon as the card is ready if the cardholder enters
+a fresh CVC on a KERNEL card's encrypting form or the VGS card's browser egress
+chains through its proxy. when possible, authorize and check with 'kernel vaults
+items get' until fill is advertised before opening the payment step. if the step
+is already open, reload or re-enter it once fill is advertised. other cards, VGS
+browsers without proxy chaining, and failed early routing use the proxy at the
+first fill. for Link cards or payment requests and Shop Pay cards, use --browser-id
+and --page-url together at the final checkout page, or omit both. see provider flows below.
 fill requires --params json or --spec-file <path|-> with browser_id (session id, not name)
 and the inputs the item's advertised fill description asks for: 1-32 ordered fields
 (field, selector) for credentials, KERNEL card/payment_request items, Shop Pay cards,
@@ -285,9 +289,10 @@ credential. KERNEL alias cards record the outcome without contacting the issuer.
 it requires --params or --spec-file without type, with all of: status (APPROVED,
 DECLINED, PENDING, ERROR, CANCELLED), transaction_type (PURCHASE, AUTHORIZATION, CAPTURE,
 REFUND, REVERSAL, VERIFICATION, CHARGEBACK, FRAUD), amount (integer minor units 0..1000000,
-no greater than the approved amount), currency (three uppercase letters matching the approved
-purchase currency), and occurred_at (RFC3339). Shop Pay accepts only PURCHASE, AUTHORIZATION,
-or CAPTURE. an APPROVED outcome may add order_id (1..255 characters) and order_url (https,
+no greater than the approved amount), currency (a case-insensitive ISO 4217 code matching the
+approved purchase currency; normalized to uppercase), and occurred_at (RFC3339).
+Shop Pay accepts only PURCHASE, AUTHORIZATION, or CAPTURE.
+an APPROVED outcome may add order_id (1..255 characters) and order_url (https,
 max 2048 characters); other outcomes may add failure_code (1..64 lowercase letters, digits,
 or underscores). payment_declined is only for DECLINED, which accepts no other failure code.
 Shop Pay forwards the order details or failure code to Shop Pay. KERNEL cards store these
@@ -460,7 +465,7 @@ JSON
 	invoke.Flags().String("spec-file", "", "operation parameters json file (use '-' for stdin; maximum 128 KiB)")
 	invoke.MarkFlagsMutuallyExclusive("params", "spec-file")
 	invoke.Flags().Bool("open", false, "open a returned https action url; cardholder links are human-only, agents must share privately")
-	invoke.Flags().String("browser-id", "", "browser session id, not a reusable name; used by authorize (alone for KERNEL cards, with --page-url for Link or Shop Pay) and passkey operations")
+	invoke.Flags().String("browser-id", "", "browser session id, not a reusable name; used by authorize (alone for KERNEL or VGS cards, with --page-url for Link or Shop Pay) and passkey operations")
 	invoke.Flags().String("page-url", "", "Link or Shop Pay authorize only: exact current top-level checkout url open in --browser-id")
 	invoke.Flags().String("field", "", "passkey field to arm, receive a registration, or disarm; arm/register require it when ambiguous, while disarm omits it to affect every field")
 	invoke.Flags().String("enrollment", "", "add_payment_method enrollment flow: hosted (default, cardholder link) or server (issuer backend ingest url)")

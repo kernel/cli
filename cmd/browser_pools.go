@@ -151,6 +151,7 @@ type BrowserPoolsCreateInput struct {
 	StandbyIdleTimeout     Int64Flag
 	Stealth                BoolFlag
 	CaptchaSolver          BoolFlag
+	ChallengeHandling      BoolFlag
 	Headless               BoolFlag
 	Kiosk                  BoolFlag
 	Memory                 string
@@ -183,7 +184,7 @@ func (c BrowserPoolsCmd) Create(ctx context.Context, in BrowserPoolsCreateInput)
 	if err := validateStartURLFlag(in.StartURL); err != nil {
 		return err
 	}
-	if err := validateStealthCaptchaFlags(in.Stealth, in.CaptchaSolver); err != nil {
+	if err := validateChallengeHandlingFlags(in.Stealth, in.ChallengeHandling, in.CaptchaSolver); err != nil {
 		return err
 	}
 
@@ -215,7 +216,9 @@ func (c BrowserPoolsCmd) Create(ctx context.Context, in BrowserPoolsCreateInput)
 	if in.Stealth.Set {
 		params.Stealth = kernel.Bool(in.Stealth.Value)
 	}
-	if in.CaptchaSolver.Set {
+	if in.ChallengeHandling.Set {
+		params.ChallengeHandling = browserChallengeHandlingParam(in.ChallengeHandling.Value)
+	} else if in.CaptchaSolver.Set {
 		params.CaptchaSolver = browserCaptchaSolverParam(in.CaptchaSolver.Value)
 	}
 	if in.Headless.Set {
@@ -356,9 +359,12 @@ func (c BrowserPoolsCmd) Get(ctx context.Context, in BrowserPoolsGetInput) error
 	if proxy == "" {
 		proxy = cfg.ProxyID
 	}
-	captchaSolver := "-"
-	if cfg.JSON.CaptchaSolver.Valid() {
-		captchaSolver = fmt.Sprintf("%t", cfg.CaptchaSolver.Enabled)
+	challengeLabel, enabled := reportedChallengeHandling(cfg.ChallengeHandling, cfg.CaptchaSolver)
+	challengeValue := "-"
+	if challengeLabel == "" {
+		challengeLabel = "Challenge Handling"
+	} else {
+		challengeValue = fmt.Sprintf("%t", enabled)
 	}
 
 	rows := pterm.TableData{
@@ -374,7 +380,7 @@ func (c BrowserPoolsCmd) Get(ctx context.Context, in BrowserPoolsGetInput) error
 		{"Timeout", fmt.Sprintf("%d seconds", cfg.TimeoutSeconds)},
 		{"Headless", fmt.Sprintf("%t", cfg.Headless)},
 		{"Stealth (deprecated)", fmt.Sprintf("%t", cfg.Stealth)},
-		{"CAPTCHA Solver", captchaSolver},
+		{challengeLabel, challengeValue},
 		{"Kiosk Mode", fmt.Sprintf("%t", cfg.KioskMode)},
 		{"Memory", util.OrDash(string(cfg.Memory))},
 		{"Refresh On Profile Update", fmt.Sprintf("%t", cfg.RefreshOnProfileUpdate)},
@@ -404,6 +410,7 @@ type BrowserPoolsUpdateInput struct {
 	StandbyIdleTimeout     Int64Flag
 	Stealth                BoolFlag
 	CaptchaSolver          BoolFlag
+	ChallengeHandling      BoolFlag
 	Headless               BoolFlag
 	Kiosk                  BoolFlag
 	Memory                 string
@@ -498,7 +505,7 @@ func (c BrowserPoolsCmd) Update(ctx context.Context, in BrowserPoolsUpdateInput)
 	if err := validateBrowserPoolUpdateInput(in); err != nil {
 		return err
 	}
-	if err := validateStealthCaptchaFlags(in.Stealth, in.CaptchaSolver); err != nil {
+	if err := validateChallengeHandlingFlags(in.Stealth, in.ChallengeHandling, in.CaptchaSolver); err != nil {
 		return err
 	}
 	allowedHosts, err := normalizeAllowedHosts(in.AllowedHosts, in.AllowedHostsProvided, "use --clear-allowed-hosts to remove the pool's allowlist")
@@ -538,7 +545,9 @@ func (c BrowserPoolsCmd) Update(ctx context.Context, in BrowserPoolsUpdateInput)
 	if in.Stealth.Set {
 		params.Stealth = kernel.Bool(in.Stealth.Value)
 	}
-	if in.CaptchaSolver.Set {
+	if in.ChallengeHandling.Set {
+		params.ChallengeHandling = browserChallengeHandlingParam(in.ChallengeHandling.Value)
+	} else if in.CaptchaSolver.Set {
 		params.CaptchaSolver = browserCaptchaSolverParam(in.CaptchaSolver.Value)
 	}
 	if in.Headless.Set {
@@ -890,9 +899,7 @@ var browserPoolsListCmd = &cobra.Command{
 }
 
 const poolProxyHelp = `To configure egress, use only one of --proxy-id, --proxy-name, or --proxy-mode.
-'direct' forces direct egress. 'default' uses Kernel's default stealth proxy when
-CAPTCHA solving is enabled and direct egress otherwise. Proxy selection does not
-change CAPTCHA solving.`
+Changing the proxy does not change challenge handling.`
 
 var browserPoolsCreateCmd = &cobra.Command{
 	Use:   "create [name]",
@@ -900,9 +907,9 @@ var browserPoolsCreateCmd = &cobra.Command{
 	Long: `Create a browser pool with the specified size and configuration.
 
 ` + poolProxyHelp + ` If no proxy flag is set, the pool uses direct egress unless
---stealth=true selects the default stealth proxy. Stealth mode is off by default.
---stealth=true also enables CAPTCHA solving and cannot be combined with
---captcha-solver=false. Prefer --captcha-solver and an explicit proxy setting.
+--stealth=true selects Kernel's default stealth proxy. Both stealth mode and
+challenge handling are off by default. --stealth=true enables challenge handling
+and cannot be combined with --challenge-handling=false.
 
 Use --standby-idle-timeout-seconds to set how long an acquired browser waits
 before entering standby after its last connection closes. Idle browsers in the
@@ -931,11 +938,10 @@ var browserPoolsUpdateCmd = &cobra.Command{
 
 ` + poolProxyHelp + ` Proxy changes apply to browsers warmed after the update.
 Use --clear-proxy to remove a previously selected proxy; do not combine it with
-other proxy flags. Enabling --captcha-solver on a pool with direct egress keeps
-that egress unless you also change the proxy or use --stealth=true. Without a proxy
-flag, --stealth=true moves a pool on direct egress to the default stealth proxy.
---stealth=true cannot be combined with --captcha-solver=false; prefer explicit
-solver and proxy settings.
+other proxy flags. Enabling --challenge-handling on a pool with direct egress
+keeps that egress unless you also change the proxy or use --stealth=true.
+Without a proxy flag, --stealth=true moves a pool on direct egress to Kernel's
+default stealth proxy. Do not combine it with --challenge-handling=false.
 
 Changes to --standby-idle-timeout-seconds apply only to browsers acquired after
 this update.
@@ -964,7 +970,11 @@ waiting. The acquired browser uses the pool's idle timeout and standby idle
 timeout. Use --standby-idle-timeout-seconds with 'kernel browsers update' to
 override the standby timeout on the acquired browser.
 
-` + browserProfileStorageLoadHelp,
+Loading a profile from your organization's own storage bucket fails with
+profile_storage_unavailable if the storage is paused, removed, or unreachable,
+or if the object lacks a profile archive header or is larger than 4 GiB.
+If Kernel detects the unavailable storage before taking a browser, it does not
+lease one.`,
 	Args: cobra.ExactArgs(1),
 	RunE: runBrowserPoolsAcquire,
 }
@@ -998,8 +1008,9 @@ func init() {
 	browserPoolsCreateCmd.Flags().Int64("fill-rate", 0, "Percentage of the pool to fill per minute (default 25; most organizations are capped at 25). The pool always adds at least one browser per minute, so 0 fills at that minimum rate")
 	browserPoolsCreateCmd.Flags().Int64("timeout", 0, "Idle timeout in seconds")
 	browserPoolsCreateCmd.Flags().Int64(standbyIdleTimeoutFlag, 0, "Seconds after an acquired browser's last connection closes before standby (10-300); omit to use the platform default")
-	browserPoolsCreateCmd.Flags().Bool("stealth", false, "Deprecated: enable CAPTCHA solving and, if no proxy flag is set, use Kernel's default stealth proxy; prefer --captcha-solver and a proxy flag")
-	browserPoolsCreateCmd.Flags().Bool("captcha-solver", false, "Enable automatic CAPTCHA solving for pool browsers (off by default); use --proxy-mode=default to also select Kernel's default stealth proxy")
+	browserPoolsCreateCmd.Flags().Bool("stealth", false, "Deprecated: enable challenge handling and use Kernel's default stealth proxy if no proxy is set; prefer --challenge-handling and --proxy-mode")
+	browserPoolsCreateCmd.Flags().Bool("challenge-handling", false, "Automatically handle challenges such as CAPTCHAs for pool browsers (off by default); does not select a proxy")
+	browserPoolsCreateCmd.Flags().Bool("captcha-solver", false, captchaSolverAliasHelp)
 	browserPoolsCreateCmd.Flags().Bool("headless", false, "Enable headless mode")
 	browserPoolsCreateCmd.Flags().Bool("kiosk", false, "Enable kiosk mode")
 	browserPoolsCreateCmd.Flags().String("memory", "", "Memory for browsers in the pool. Headless: '1GiB' (default), '2GiB' or '4GiB'. Headful: '8GiB' (default) or '16GiB'")
@@ -1009,7 +1020,7 @@ func init() {
 	browserPoolsCreateCmd.Flags().String("profile-name", "", "Profile name")
 	browserPoolsCreateCmd.Flags().String("proxy-id", "", "ID of a proxy in the pool's project (mutually exclusive with --proxy-name and --proxy-mode)")
 	browserPoolsCreateCmd.Flags().String("proxy-name", "", "Name of exactly one active proxy in the pool's project (mutually exclusive with --proxy-id and --proxy-mode)")
-	browserPoolsCreateCmd.Flags().String("proxy-mode", "", "Egress mode instead of a selected proxy: 'direct' for no proxy, 'default' for Kernel's default stealth proxy with CAPTCHA solving, direct otherwise")
+	browserPoolsCreateCmd.Flags().String("proxy-mode", "", proxyModeHelp)
 	browserPoolsCreateCmd.Flags().String("region", "", "Geographic region for the pool: 'us-east', 'us-west', 'eu-west', or 'ap-southeast'. Fixed once the pool is created; requires a Start-Up or Enterprise plan and defaults to us-east")
 	browserPoolsCreateCmd.Flags().StringSlice("private-host", nil, "Destinations browsers in the pool reach directly through their own network instead of Kernel-managed egress, for private hosts on a VPN or tunnel they join (repeat or comma-separated, max 32). Accepts hostname patterns ('*.example.ts.net'), IPs ('10.1.30.63', '[fd00::1]'), and private CIDRs ('100.64.0.0/10'). Replaces the default private ranges (RFC1918, 100.64.0.0/10, fc00::/7); omit to keep them")
 	browserPoolsCreateCmd.Flags().StringArray("proxy-route", nil, "Route HOST[,HOST...]=PROXY through a proxy for browsers in the pool (repeatable, max 10 routes and 50 hosts per route). PROXY is an ID by default; use id:ID or name:NAME explicitly. Exact hosts beat wildcards (longer suffixes win); *.example.com excludes example.com. Unmatched hosts use the pool's selected proxy or egress mode. Requires proxy v3")
@@ -1030,8 +1041,9 @@ func init() {
 	browserPoolsUpdateCmd.Flags().Int64("fill-rate", 0, "Replace the percentage of the pool to fill per minute (most organizations are capped at 25); omit to leave unchanged. The pool always adds at least one browser per minute, so 0 fills at that minimum rate")
 	browserPoolsUpdateCmd.Flags().Int64("timeout", 0, "Idle timeout in seconds")
 	browserPoolsUpdateCmd.Flags().Int64(standbyIdleTimeoutFlag, 0, "Seconds after an acquired browser's last connection closes before standby (10-300); omit to leave unchanged")
-	browserPoolsUpdateCmd.Flags().Bool("stealth", false, "Deprecated: enable CAPTCHA solving and, without a proxy flag, move direct egress to Kernel's default stealth proxy; prefer --captcha-solver and a proxy flag")
-	browserPoolsUpdateCmd.Flags().Bool("captcha-solver", false, "Set automatic CAPTCHA solving for newly-warmed browsers without selecting a proxy; use --captcha-solver=false to disable")
+	browserPoolsUpdateCmd.Flags().Bool("stealth", false, "Deprecated: enable challenge handling and, without a proxy flag, move direct egress to Kernel's default stealth proxy; prefer --challenge-handling and --proxy-mode")
+	browserPoolsUpdateCmd.Flags().Bool("challenge-handling", false, "Set automatic challenge handling for newly warmed browsers; use --challenge-handling=false to disable, or omit to leave unchanged")
+	browserPoolsUpdateCmd.Flags().Bool("captcha-solver", false, captchaSolverAliasHelp)
 	browserPoolsUpdateCmd.Flags().Bool("headless", false, "Enable headless mode")
 	browserPoolsUpdateCmd.Flags().Bool("kiosk", false, "Enable kiosk mode")
 	browserPoolsUpdateCmd.Flags().String("memory", "", "Memory for newly-warmed browsers in the pool. Headless: '1GiB', '2GiB' or '4GiB'. Headful: '8GiB' or '16GiB'. Existing browsers keep their allocation; use --discard-all-idle to replace idle browsers")
@@ -1042,7 +1054,7 @@ func init() {
 	browserPoolsUpdateCmd.Flags().Bool("clear-profile", false, "Remove the pool profile")
 	browserPoolsUpdateCmd.Flags().String("proxy-id", "", "ID of a proxy in the pool's project (mutually exclusive with --proxy-name, --proxy-mode, and --clear-proxy)")
 	browserPoolsUpdateCmd.Flags().String("proxy-name", "", "Name of exactly one active proxy in the pool's project (mutually exclusive with --proxy-id, --proxy-mode, and --clear-proxy)")
-	browserPoolsUpdateCmd.Flags().String("proxy-mode", "", "Egress mode instead of a selected proxy: 'direct' for no proxy, 'default' for Kernel's default stealth proxy with CAPTCHA solving, direct otherwise; omit all proxy flags to leave unchanged")
+	browserPoolsUpdateCmd.Flags().String("proxy-mode", "", proxyModeHelp+"; omit all proxy flags to keep the current proxy configuration")
 	browserPoolsUpdateCmd.Flags().Bool("clear-proxy", false, "Remove the previously selected proxy (mutually exclusive with --proxy-id, --proxy-name, and --proxy-mode)")
 	browserPoolsUpdateCmd.Flags().String("start-url", "", "Initial page to open for new browsers")
 	browserPoolsUpdateCmd.Flags().Bool("clear-start-url", false, "Clear the pool start URL")
@@ -1125,7 +1137,6 @@ func runBrowserPoolsCreate(cmd *cobra.Command, args []string) error {
 	fillRate, _ := cmd.Flags().GetInt64("fill-rate")
 	timeout, _ := cmd.Flags().GetInt64("timeout")
 	stealth, _ := cmd.Flags().GetBool("stealth")
-	captchaSolver, _ := cmd.Flags().GetBool("captcha-solver")
 	headless, _ := cmd.Flags().GetBool("headless")
 	kiosk, _ := cmd.Flags().GetBool("kiosk")
 	memory, _ := cmd.Flags().GetString("memory")
@@ -1156,7 +1167,8 @@ func runBrowserPoolsCreate(cmd *cobra.Command, args []string) error {
 		TimeoutSeconds:         timeout,
 		StandbyIdleTimeout:     readInt64Flag(cmd.Flags(), standbyIdleTimeoutFlag),
 		Stealth:                BoolFlag{Set: cmd.Flags().Changed("stealth"), Value: stealth},
-		CaptchaSolver:          BoolFlag{Set: cmd.Flags().Changed("captcha-solver"), Value: captchaSolver},
+		CaptchaSolver:          readBoolFlag(cmd.Flags(), "captcha-solver"),
+		ChallengeHandling:      readBoolFlag(cmd.Flags(), "challenge-handling"),
 		Headless:               BoolFlag{Set: cmd.Flags().Changed("headless"), Value: headless},
 		Kiosk:                  BoolFlag{Set: cmd.Flags().Changed("kiosk"), Value: kiosk},
 		Memory:                 memory,
@@ -1201,7 +1213,6 @@ func runBrowserPoolsUpdate(cmd *cobra.Command, args []string) error {
 	fillRate, _ := cmd.Flags().GetInt64("fill-rate")
 	timeout, _ := cmd.Flags().GetInt64("timeout")
 	stealth, _ := cmd.Flags().GetBool("stealth")
-	captchaSolver, _ := cmd.Flags().GetBool("captcha-solver")
 	headless, _ := cmd.Flags().GetBool("headless")
 	kiosk, _ := cmd.Flags().GetBool("kiosk")
 	memory, _ := cmd.Flags().GetString("memory")
@@ -1242,7 +1253,8 @@ func runBrowserPoolsUpdate(cmd *cobra.Command, args []string) error {
 		TimeoutSeconds:         timeout,
 		StandbyIdleTimeout:     readInt64Flag(cmd.Flags(), standbyIdleTimeoutFlag),
 		Stealth:                BoolFlag{Set: cmd.Flags().Changed("stealth"), Value: stealth},
-		CaptchaSolver:          BoolFlag{Set: cmd.Flags().Changed("captcha-solver"), Value: captchaSolver},
+		CaptchaSolver:          readBoolFlag(cmd.Flags(), "captcha-solver"),
+		ChallengeHandling:      readBoolFlag(cmd.Flags(), "challenge-handling"),
 		Headless:               BoolFlag{Set: cmd.Flags().Changed("headless"), Value: headless},
 		Kiosk:                  BoolFlag{Set: cmd.Flags().Changed("kiosk"), Value: kiosk},
 		Memory:                 memory,

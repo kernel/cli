@@ -55,6 +55,8 @@ type BrowsersTelemetryEventsInput struct {
 
 const telemetryCategoryFlagHelp = "Default categories: control, connection, system, and captcha. Use CATEGORY=false to turn one off (e.g. --telemetry=console,system=false)."
 
+const networkTelemetryVaultHelp = "Network telemetry stays off on a browser linked to a vault with 1Password items, even if requested."
+
 // parseTelemetryCategories parses a comma-separated list of category overrides.
 // A bare name enables the category. Omitted categories keep their defaults or
 // existing values, depending on the endpoint.

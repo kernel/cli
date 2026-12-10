@@ -13,7 +13,7 @@ import (
 	kernel "github.com/kernel/kernel-go-sdk"
 )
 
-var vaultCurrencyPattern = regexp.MustCompile(`^[A-Z]{3}$`)
+var vaultCurrencyPattern = regexp.MustCompile(`^[A-Za-z]{3}$`)
 var vaultFailureCodePattern = regexp.MustCompile(`^[a-z0-9_]{1,64}$`)
 
 func parseVaultConfirmTransactionParams(raw string) (*kernel.ConfirmTransactionVaultItemOperationRequestParam, error) {
@@ -36,7 +36,7 @@ func parseVaultConfirmTransactionParams(raw string) (*kernel.ConfirmTransactionV
 	}
 	var currency string
 	if json.Unmarshal(object["currency"], &currency) != nil || !vaultCurrencyPattern.MatchString(currency) {
-		return nil, fmt.Errorf("currency must be a three-letter uppercase code")
+		return nil, fmt.Errorf("currency must be a three-letter ISO 4217 code")
 	}
 	var occurredAtText string
 	if json.Unmarshal(object["occurred_at"], &occurredAtText) != nil {
@@ -49,7 +49,7 @@ func parseVaultConfirmTransactionParams(raw string) (*kernel.ConfirmTransactionV
 
 	params := kernel.ConfirmTransactionVaultItemOperationRequestParam{
 		Amount:          *amount,
-		Currency:        currency,
+		Currency:        strings.ToUpper(currency),
 		OccurredAt:      occurredAt,
 		Status:          kernel.ConfirmTransactionVaultItemOperationRequestStatus(status),
 		TransactionType: kernel.ConfirmTransactionVaultItemOperationRequestTransactionType(transactionType),

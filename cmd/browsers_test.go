@@ -1312,7 +1312,7 @@ func TestBrowsersCreate_WithPlatformOS(t *testing.T) {
 func TestBrowsersPlatformAndCostHelp(t *testing.T) {
 	platformFlag := browsersCreateCmd.Flags().Lookup("platform-os")
 	require.NotNil(t, platformFlag)
-	assert.Contains(t, platformFlag.Usage, "active paid Start-Up or Enterprise plan")
+	assert.Contains(t, platformFlag.Usage, "active Start-Up or Enterprise plan, including Start-Up trials")
 	assert.Contains(t, browsersCreateCmd.Long, "--fingerprint-os")
 	assert.Contains(t, browsersCreateCmd.Long, "--standby-idle-timeout-seconds, or a --region other than us-east")
 	assert.Contains(t, browsersCreateCmd.Long, "platform_unavailable when no macOS capacity is configured")
@@ -1337,7 +1337,11 @@ func TestBrowsersPlatformAndCostHelp(t *testing.T) {
 }
 
 func TestBrowserProfileStorageHelp(t *testing.T) {
-	for _, cmd := range []*cobra.Command{browsersCreateCmd, browsersUpdateCmd, browserPoolsAcquireCmd} {
+	assert.Contains(t, browserPoolsAcquireCmd.Long, "profile_storage_unavailable")
+	assert.Contains(t, browserPoolsAcquireCmd.Long, "paused, removed, or unreachable")
+	assert.Contains(t, browserPoolsAcquireCmd.Long, "does not\nlease one")
+	assert.Contains(t, browserPoolsAcquireCmd.Long, "4 GiB")
+	for _, cmd := range []*cobra.Command{browsersCreateCmd, browsersUpdateCmd} {
 		assert.Contains(t, cmd.Long, "409 profile_storage_unavailable")
 		assert.Contains(t, cmd.Long, "4 GiB")
 	}
@@ -1382,7 +1386,7 @@ func TestBrowsersExtensionsUpload_Names(t *testing.T) {
 	assert.Equal(t, 1, calls)
 }
 
-func TestBrowsersCreate_WithCaptchaSolver(t *testing.T) {
+func TestBrowsersCreate_ChallengeHandlingAndLegacySolver(t *testing.T) {
 	setupStdoutCapture(t)
 
 	var captured kernel.BrowserNewParams
@@ -1399,6 +1403,18 @@ func TestBrowsersCreate_WithCaptchaSolver(t *testing.T) {
 	raw, err := captured.MarshalJSON()
 	require.NoError(t, err)
 	assert.Contains(t, string(raw), `"captcha_solver":{"enabled":true}`)
+	assert.NotContains(t, string(raw), `"challenge_handling"`)
+
+	require.NoError(t, b.Create(context.Background(), BrowsersCreateInput{
+		ChallengeHandling: BoolFlag{Set: true, Value: false},
+		CaptchaSolver:     BoolFlag{Set: true, Value: false},
+		ProxyMode:         "auto",
+	}))
+	raw, err = captured.MarshalJSON()
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"challenge_handling":{"enabled":false}`)
+	assert.Contains(t, string(raw), `"proxy":{"mode":"auto"}`)
+	assert.NotContains(t, string(raw), `"captcha_solver"`)
 
 	err = b.Create(context.Background(), BrowsersCreateInput{
 		Stealth:       BoolFlag{Set: true, Value: true},
@@ -3199,10 +3215,12 @@ func TestBrowsersBandwidthFlags(t *testing.T) {
 	}
 }
 
-func TestBrowsersUpdateCommand_CaptchaSolver(t *testing.T) {
-	flag := browsersUpdateCmd.Flags().Lookup("captcha-solver")
-	require.NotNil(t, flag)
-	assert.Equal(t, "true", flag.NoOptDefVal)
+func TestBrowsersUpdateCommand_ChallengeHandling(t *testing.T) {
+	for _, name := range []string{"challenge-handling", "captcha-solver"} {
+		flag := browsersUpdateCmd.Flags().Lookup(name)
+		require.NotNil(t, flag)
+		assert.Equal(t, "true", flag.NoOptDefVal)
+	}
 
 	const mismatchWarning = "requested enabled=false, but the browser reports enabled=true"
 	for _, tt := range []struct {
@@ -3211,6 +3229,8 @@ func TestBrowsersUpdateCommand_CaptchaSolver(t *testing.T) {
 	}{
 		{"enabled", `{"captcha_solver_enabled":true}`, `{"session_id":"sess-1","captcha_solver":{"enabled":true}}`, []string{"--captcha-solver"}},
 		{"disabled", `{"captcha_solver_enabled":false}`, `{"session_id":"sess-1","captcha_solver":{"enabled":false}}`, []string{"--captcha-solver=false"}},
+		{"canonical enabled", `{"challenge_handling_enabled":true}`, `{"session_id":"sess-1","challenge_handling":{"enabled":true}}`, []string{"--challenge-handling"}},
+		{"canonical false takes precedence", `{"challenge_handling_enabled":false,"proxy":{"mode":"auto"}}`, `{"session_id":"sess-1","challenge_handling":{"enabled":false},"captcha_solver":{"enabled":true}}`, []string{"--challenge-handling=false", "--proxy-mode=auto"}},
 		{"not confirmed", `{"name":"new-name","captcha_solver_enabled":false}`, `{"session_id":"sess-1","name":"new-name","captcha_solver":{"enabled":true}}`, []string{"--captcha-solver=false", "--name", "new-name"}},
 		{"not confirmed json", `{"captcha_solver_enabled":false}`, `{"session_id":"sess-1","captcha_solver":{"enabled":true}}`, []string{"--captcha-solver=false", "-o", "json"}},
 		{"omitted", `{"name":"new-name"}`, `{"session_id":"sess-1","name":"new-name"}`, []string{"--name", "new-name"}},
@@ -3231,6 +3251,8 @@ func TestBrowsersUpdateCommand_CaptchaSolver(t *testing.T) {
 			cmd := &cobra.Command{Use: "update"}
 			cmd.SetContext(context.WithValue(context.Background(), util.KernelClientKey, client))
 			cmd.Flags().Bool("captcha-solver", false, "")
+			cmd.Flags().Bool("challenge-handling", false, "")
+			cmd.Flags().String("proxy-mode", "", "")
 			cmd.Flags().String("name", "", "")
 			addJSONOutputFlag(cmd)
 			require.NoError(t, cmd.ParseFlags(tt.args))
@@ -3247,6 +3269,13 @@ func TestBrowsersUpdateCommand_CaptchaSolver(t *testing.T) {
 				assert.Empty(t, stderr)
 			case "disabled":
 				assert.Contains(t, buf.String(), "CAPTCHA Solver: false")
+				assert.Empty(t, stderr)
+			case "canonical enabled":
+				assert.Contains(t, buf.String(), "Challenge Handling: true")
+				assert.Empty(t, stderr)
+			case "canonical false takes precedence":
+				assert.Contains(t, buf.String(), "Challenge Handling: false")
+				assert.NotContains(t, buf.String(), "CAPTCHA Solver:")
 				assert.Empty(t, stderr)
 			case "not confirmed":
 				// The applied result is still printed, and the mismatch is a warning on stderr.
@@ -3435,8 +3464,9 @@ func TestBrowsersUpdate_LegacyProxyFlagsMapToMode(t *testing.T) {
 		want kernel.BrowserProxyMode
 	}{
 		{"disable default proxy", BrowsersUpdateInput{DisableDefaultProxy: BoolFlag{Set: true, Value: true}}, kernel.BrowserProxyModeDirect},
-		{"re-enable default proxy", BrowsersUpdateInput{DisableDefaultProxy: BoolFlag{Set: true, Value: false}}, kernel.BrowserProxyModeDefault},
-		{"clear proxy", BrowsersUpdateInput{ClearProxy: true}, kernel.BrowserProxyModeDefault},
+		{"re-enable default proxy", BrowsersUpdateInput{DisableDefaultProxy: BoolFlag{Set: true, Value: false}}, kernel.BrowserProxyModeAuto},
+		{"clear proxy", BrowsersUpdateInput{ClearProxy: true}, kernel.BrowserProxyModeAuto},
+		{"deprecated default mode", BrowsersUpdateInput{ProxyMode: "default"}, kernel.BrowserProxyModeDefault},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake, captured := captureUpdateParams(t)
