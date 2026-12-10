@@ -243,7 +243,7 @@ func (c VaultsCmd) onePasswordFill(ctx context.Context, vault, key string, reque
 					Code string `json:"code"`
 				}
 				if json.Unmarshal([]byte(apiErr.RawJSON()), &body) == nil && body.Code == "network_telemetry_enabled" {
-					return fmt.Errorf("1pw_fill failed: network_telemetry_enabled (http 409): nothing was filled or submitted; turn off network capture with 'kernel browsers update <browser-id> --telemetry=network=false' before retrying")
+					return fmt.Errorf("1pw_fill failed: network_telemetry_enabled (http 409): nothing was filled or submitted; turn off network capture with 'kernel browsers update %s --telemetry=network=false' before retrying", request.Of1pwFill.BrowserID)
 				}
 			}
 		}

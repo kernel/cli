@@ -256,7 +256,7 @@ func TestOnePasswordFillOutcomes(t *testing.T) {
 		{200, `{"type":"fill","status":"completed","fields":[]}`, "invalid 1pw_fill result", ""},
 		{403, `{"code":"destination_denied","message":"page is outside the approved login origin"}`, "destination_denied (http 403)", ""},
 		{409, `{"code":"conflict","message":"not ready"}`, "nothing was submitted", ""},
-		{409, `{"code":"network_telemetry_enabled","message":"secret-echo"}`, "nothing was filled or submitted; turn off network capture with 'kernel browsers update <browser-id> --telemetry=network=false'", ""},
+		{409, `{"code":"network_telemetry_enabled","message":"secret-echo"}`, "nothing was filled or submitted; turn off network capture with 'kernel browsers update browser-1 --telemetry=network=false'", ""},
 		{429, `{"code":"rate_limited","message":"slow down"}`, "may have been filled or submitted", ""},
 		{503, `{"code":"provider_unavailable","message":"unavailable"}`, "not available in this deployment", ""},
 		{500, `{"code":"internal_error","message":"secret-echo"}`, "may have been filled or submitted", ""},
