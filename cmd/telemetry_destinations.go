@@ -410,13 +410,17 @@ var telemetryDestinationsGetCmd = &cobra.Command{
 	RunE: runTelemetryDestinationsGet,
 }
 
+const otlpEndpointHelp = `Use an HTTP or HTTPS collector URL for --endpoint. It must resolve to a public
+address and cannot include a query string, fragment, or credentials. Kernel
+appends the signal path, so leave off any trailing /v1/logs, /v1/traces, or
+/v1/metrics. Supply credentials with --header, for example
+--header 'Authorization=Bearer <token>'.`
+
 var telemetryDestinationsCreateCmd = &cobra.Command{
 	Use:   "create --name <name> --endpoint <url>",
 	Short: "Create an OTLP destination",
 	Long: "Create an OTLP export destination. The name must be unique within the organization.\n\n" +
-		"--endpoint takes the collector's base endpoint without a signal path: pass https://api.honeycomb.io " +
-		"rather than https://api.honeycomb.io/v1/logs, since Kernel appends the signal path itself. " +
-		"Header values are encrypted at rest and always returned redacted.",
+		otlpEndpointHelp + "\n\nHeader values are encrypted at rest and shown redacted.",
 	Args: cobra.NoArgs,
 	RunE: runTelemetryDestinationsCreate,
 }
@@ -427,7 +431,7 @@ var telemetryDestinationsUpdateCmd = &cobra.Command{
 	Long: "Update an OTLP destination. Sessions already exporting to it pick up the new values without " +
 		"restarting, which makes this the way to rotate credentials without interrupting export.\n\n" +
 		"--header and --remove-header edit the stored headers key by key rather than replacing the whole map, " +
-		"so headers you do not name are left as they are.",
+		"so headers you do not name are left as they are.\n\n" + otlpEndpointHelp,
 	Args: cobra.ExactArgs(1),
 	RunE: runTelemetryDestinationsUpdate,
 }
@@ -453,14 +457,14 @@ func init() {
 	addJSONOutputFlag(telemetryDestinationsCreateCmd)
 	telemetryDestinationsCreateCmd.Flags().String("name", "", "Destination name, unique within the organization (required)")
 	_ = telemetryDestinationsCreateCmd.MarkFlagRequired("name")
-	telemetryDestinationsCreateCmd.Flags().String("endpoint", "", "Base OTLP/HTTP endpoint of the collector, without a signal path (required)")
+	telemetryDestinationsCreateCmd.Flags().String("endpoint", "", "Base OTLP/HTTP collector URL without a signal path, query, fragment, or credentials (required)")
 	_ = telemetryDestinationsCreateCmd.MarkFlagRequired("endpoint")
 	telemetryDestinationsCreateCmd.Flags().String("description", "", "Optional description of the destination")
-	telemetryDestinationsCreateCmd.Flags().StringArray("header", nil, "Header sent with each export request as NAME=VALUE, typically an ingestion key (repeatable)")
+	telemetryDestinationsCreateCmd.Flags().StringArray("header", nil, "Header sent with each export request as NAME=VALUE (repeatable); use for credentials instead of putting them in --endpoint")
 
 	addJSONOutputFlag(telemetryDestinationsUpdateCmd)
 	telemetryDestinationsUpdateCmd.Flags().String("name", "", "New destination name, unique within the organization")
-	telemetryDestinationsUpdateCmd.Flags().String("endpoint", "", "New base OTLP/HTTP endpoint, without a signal path")
+	telemetryDestinationsUpdateCmd.Flags().String("endpoint", "", "New base OTLP/HTTP collector URL without a signal path, query, fragment, or credentials")
 	telemetryDestinationsUpdateCmd.Flags().String("description", "", "New description; pass an empty string to clear it")
 	telemetryDestinationsUpdateCmd.Flags().StringArray("header", nil, "Header to add or replace as NAME=VALUE (repeatable). Other stored headers are left as they are")
 	telemetryDestinationsUpdateCmd.Flags().StringArray("remove-header", nil, "Header name to delete (repeatable). Removals are applied before --header is merged, so a header given to both keeps its new value")

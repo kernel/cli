@@ -17,6 +17,7 @@ import (
 	"github.com/kernel/kernel-go-sdk/option"
 	"github.com/kernel/kernel-go-sdk/packages/pagination"
 	"github.com/kernel/kernel-go-sdk/packages/ssestream"
+	"github.com/pterm/pterm"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
@@ -164,6 +165,31 @@ func TestAuthConnectionsGet_PrintsHealthCheckUnavailableReason(t *testing.T) {
 	assert.Contains(t, out, "no_auth_check_url")
 }
 
+func TestAuthConnectionsGet_PrintsFailureAndHealthCheckResult(t *testing.T) {
+	buf := capturePtermOutput(t)
+	var conn kernel.ManagedAuth
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"id":"conn-1",
+		"status":"AUTHENTICATED",
+		"phase":"log_in",
+		"error_detail":"The sign-in form was not visible.",
+		"page_url":"https://example.com/login",
+		"last_health_check":{"id":"check-1","at":"2026-09-21T12:00:00Z","status":"AUTHENTICATED","result":"INCONCLUSIVE"}
+	}`), &conn))
+	c := AuthConnectionCmd{svc: &FakeAuthConnectionService{
+		GetFunc: func(_ context.Context, _ string, _ ...option.RequestOption) (*kernel.ManagedAuth, error) {
+			return &conn, nil
+		},
+	}}
+	require.NoError(t, c.Get(context.Background(), AuthConnectionGetInput{ID: "conn-1"}))
+	out := pterm.RemoveColorFromString(buf.String())
+	assert.Regexp(t, `Last Health Check Result\s+\|\s+INCONCLUSIVE`, out)
+	assert.Regexp(t, `Status After Last Health Check\s+\|\s+AUTHENTICATED`, out)
+	assert.Contains(t, out, "The sign-in form was not visible.")
+	assert.Contains(t, out, "log_in")
+	assert.Contains(t, out, "https://example.com/login")
+}
+
 // TestAuthConnectionsGet_PrintsCanonicalInputMetadata covers the metadata the
 // API preserves on canonical fields and choices: the field hint naming a masked
 // code destination, and the MFA type and masked destination that distinguish
@@ -264,6 +290,31 @@ func TestAuthConnectionsFollow_PrintsHumanInterventionLiveView(t *testing.T) {
 	assert.Contains(t, out, "Live View URL: https://live.example/session")
 	assert.Contains(t, out, "captcha_complete (I completed the challenge)")
 	assert.Contains(t, out, "human_intervention")
+}
+
+func TestAuthConnectionsFollow_PrintsFailureDiagnostics(t *testing.T) {
+	buf := capturePtermOutput(t)
+	var event kernel.AuthConnectionFollowResponseUnion
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"event":"managed_auth_state",
+		"flow_status":"FAILED",
+		"timestamp":"2030-01-01T00:00:00Z",
+		"phase":"navigate_to_login",
+		"error_code":"login_form_not_found",
+		"error_detail":"The sign-in form was not visible.",
+		"page_url":"https://example.com/login"
+	}`), &event))
+	c := AuthConnectionCmd{svc: &FakeAuthConnectionService{
+		FollowStreamingFunc: func(_ context.Context, _ string, _ ...option.RequestOption) *ssestream.Stream[kernel.AuthConnectionFollowResponseUnion] {
+			return makeStream([]kernel.AuthConnectionFollowResponseUnion{event})
+		},
+	}}
+	require.NoError(t, c.Follow(context.Background(), AuthConnectionFollowInput{ID: "conn-1"}))
+	out := buf.String()
+	assert.Contains(t, out, "Error code: login_form_not_found")
+	assert.Contains(t, out, "Error detail: The sign-in form was not visible.")
+	assert.Contains(t, out, "Stopped in phase: navigate_to_login")
+	assert.Contains(t, out, "Stopped at page: https://example.com/login")
 }
 
 func TestAuthConnectionsGet_JSONOutputIncludesDiscoveredFields(t *testing.T) {
@@ -712,14 +763,19 @@ func TestManagedAuthBrowserRows_IncludesRegionAndLocale(t *testing.T) {
 	assert.Contains(t, rows, []string{"Browser Locale", "sv-SE"})
 }
 
-func TestManagedAuthBrowserRows_CaptchaSolverOnlyWhenReturned(t *testing.T) {
-	var omitted, enabled kernel.ManagedAuthBrowserConfig
+func TestManagedAuthBrowserRows_ChallengeHandlingOnlyWhenReturned(t *testing.T) {
+	var omitted, legacy, canonical kernel.ManagedAuthBrowserConfig
 	require.NoError(t, json.Unmarshal([]byte(`{"region":"us-east"}`), &omitted))
-	require.NoError(t, json.Unmarshal([]byte(`{"captcha_solver":{"enabled":true}}`), &enabled))
+	require.NoError(t, json.Unmarshal([]byte(`{"captcha_solver":{"enabled":true}}`), &legacy))
+	require.NoError(t, json.Unmarshal([]byte(`{"challenge_handling":{"enabled":false},"captcha_solver":{"enabled":true}}`), &canonical))
 	for _, row := range managedAuthBrowserRows(omitted) {
 		assert.NotEqual(t, "Browser CAPTCHA Solver", row[0])
+		assert.NotEqual(t, "Browser Challenge Handling", row[0])
 	}
-	assert.Contains(t, managedAuthBrowserRows(enabled), []string{"Browser CAPTCHA Solver", "true"})
+	assert.Contains(t, managedAuthBrowserRows(legacy), []string{"Browser CAPTCHA Solver", "true"})
+	rows := managedAuthBrowserRows(canonical)
+	assert.Contains(t, rows, []string{"Browser Challenge Handling", "false"})
+	assert.NotContains(t, rows, []string{"Browser CAPTCHA Solver", "true"})
 }
 
 // --credential-auto should still be honored (it was a no-op redundant flag
@@ -1143,9 +1199,21 @@ func TestCreate_BrowserConfig(t *testing.T) {
 	raw, err := json.Marshal(captured)
 	require.NoError(t, err)
 	assert.Contains(t, string(raw), `"captcha_solver":{"enabled":true}`)
+
+	require.NoError(t, c.Create(context.Background(), AuthConnectionCreateInput{
+		Domain:            "example.com",
+		ProfileName:       "prof",
+		ChallengeHandling: BoolFlag{Set: true, Value: false},
+		ProxyMode:         "auto",
+	}))
+	raw, err = json.Marshal(captured)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"challenge_handling":{"enabled":false}`)
+	assert.Contains(t, string(raw), `"proxy":{"mode":"auto"}`)
+	assert.NotContains(t, string(raw), `"captcha_solver"`)
 }
 
-func TestUpdateAndLogin_CaptchaSolver(t *testing.T) {
+func TestUpdateAndLogin_ChallengeHandlingAndLegacySolver(t *testing.T) {
 	capturePtermOutput(t)
 	var updated kernel.AuthConnectionUpdateParams
 	var loggedIn kernel.AuthConnectionLoginParams
@@ -1176,6 +1244,26 @@ func TestUpdateAndLogin_CaptchaSolver(t *testing.T) {
 	loginJSON, err := json.Marshal(loggedIn)
 	require.NoError(t, err)
 	assert.Contains(t, string(loginJSON), `"captcha_solver":{"enabled":true}`)
+
+	require.NoError(t, c.Update(context.Background(), AuthConnectionUpdateInput{
+		ID:                "auth_1",
+		ChallengeHandling: BoolFlag{Set: true, Value: true},
+	}))
+	updatedJSON, err = json.Marshal(updated)
+	require.NoError(t, err)
+	assert.Contains(t, string(updatedJSON), `"challenge_handling":{"enabled":true}`)
+	assert.NotContains(t, string(updatedJSON), `"captcha_solver"`)
+
+	require.NoError(t, c.Login(context.Background(), AuthConnectionLoginInput{
+		ID:                "auth_1",
+		ChallengeHandling: BoolFlag{Set: true, Value: false},
+		ProxyMode:         "auto",
+	}))
+	loginJSON, err = json.Marshal(loggedIn)
+	require.NoError(t, err)
+	assert.Contains(t, string(loginJSON), `"challenge_handling":{"enabled":false}`)
+	assert.Contains(t, string(loginJSON), `"proxy":{"mode":"auto"}`)
+	assert.NotContains(t, string(loginJSON), `"captcha_solver"`)
 
 	err = c.Login(context.Background(), AuthConnectionLoginInput{
 		ID:            "auth_1",
@@ -1265,7 +1353,7 @@ func TestLogin_BrowserProxyMode(t *testing.T) {
 }
 
 // A proxy is selected by ID or name, so an empty value is no longer a way to
-// clear it: that is what --proxy-mode=default is for.
+// clear it: that is what --proxy-mode=auto is for.
 func TestUpdate_EmptyProxySelection_Errors(t *testing.T) {
 	capturePtermOutput(t)
 	c := AuthConnectionCmd{svc: &FakeAuthConnectionService{}}
@@ -1273,7 +1361,7 @@ func TestUpdate_EmptyProxySelection_Errors(t *testing.T) {
 	err := c.Update(context.Background(), AuthConnectionUpdateInput{ID: "auth_1", ProxyIDSet: true})
 
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "--proxy-mode=default")
+	assert.Contains(t, err.Error(), "--proxy-mode=auto")
 }
 
 func TestCreate_TelemetryUnknownCategoryErrors(t *testing.T) {
@@ -1494,8 +1582,8 @@ func TestTimeline_RendersEventsAndPagination(t *testing.T) {
 			return &pagination.OffsetPagination[kernel.ManagedAuthTimelineEvent]{
 				Items: []kernel.ManagedAuthTimelineEvent{
 					loginEvent,
-					{ID: "e2", Type: "reauth", Status: "FAILED", ErrorMessage: "boom"},
-					{ID: "e3", Type: "health_check", Status: "SUCCESS"},
+					{ID: "e2", Type: "health_check", Status: "AUTHENTICATED", Result: kernel.ManagedAuthHealthCheckResultInconclusive},
+					{ID: "e3", Type: "reauth", Status: "FAILED", ErrorMessage: "boom"},
 				},
 			}, nil
 		},
@@ -1508,9 +1596,9 @@ func TestTimeline_RendersEventsAndPagination(t *testing.T) {
 	assert.Equal(t, int64(3), captured.Limit.Value)
 	assert.Equal(t, int64(0), captured.Offset.Value)
 
-	out := buf.String()
+	out := pterm.RemoveColorFromString(buf.String())
 	assert.Contains(t, out, "browser_1")
-	assert.Contains(t, out, "boom")
+	assert.Regexp(t, `health_check\s+\|\s+AUTHENTICATED\s+\|\s+INCONCLUSIVE`, out)
 	// Telemetry capture is reported for events that have a browser session.
 	assert.Contains(t, out, "Telemetry")
 	assert.Regexp(t, `browser_1.*yes`, out)
@@ -1518,7 +1606,7 @@ func TestTimeline_RendersEventsAndPagination(t *testing.T) {
 	assert.Contains(t, out, "Completed")
 	assert.Contains(t, out, util.FormatLocal(time.Date(2026, 9, 21, 12, 0, 0, 0, time.UTC)))
 	// The third event is truncated off the page.
-	assert.NotContains(t, out, "health_check")
+	assert.NotContains(t, out, "boom")
 	assert.Contains(t, out, "Has more: yes")
 	assert.Contains(t, out, "kernel auth connections timeline auth_1 --page 2 --per-page 2")
 }

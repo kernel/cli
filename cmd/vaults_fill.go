@@ -234,8 +234,18 @@ func (c VaultsCmd) onePasswordFill(ctx context.Context, vault, key string, reque
 	response, err := c.vaults.Items.PerformOperation(ctx, key, params, vaultWriteRequestOptions()...)
 	if err != nil {
 		var apiErr *kernel.Error
-		if errors.As(err, &apiErr) && apiErr.StatusCode == 503 {
-			return fmt.Errorf("1pw_fill unavailable (http 503): %s", onePasswordUnavailable)
+		if errors.As(err, &apiErr) {
+			switch apiErr.StatusCode {
+			case 503:
+				return fmt.Errorf("1pw_fill unavailable (http 503): %s", onePasswordUnavailable)
+			case 409:
+				var body struct {
+					Code string `json:"code"`
+				}
+				if json.Unmarshal([]byte(apiErr.RawJSON()), &body) == nil && body.Code == "network_telemetry_enabled" {
+					return fmt.Errorf("1pw_fill failed: network_telemetry_enabled (http 409): nothing was filled or submitted; turn off network capture with 'kernel browsers update %s --telemetry=network=false' before retrying", request.Of1pwFill.BrowserID)
+				}
+			}
 		}
 		return vaultOperationRequestError(err, "1pw_fill", vaultFillErrorMessages, onePasswordFillRejected, onePasswordFillUncertain)
 	}

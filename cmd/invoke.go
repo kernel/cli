@@ -600,7 +600,7 @@ func runInvocationBrowsers(cmd *cobra.Command, args []string) error {
 	if showLeasedAt {
 		headers = append(headers, "Leased At")
 	}
-	headers = append(headers, "Region", "Host OS", "Headless", "Stealth", "Timeout")
+	headers = append(headers, "Region", "Host OS", "Headless", "Challenge Handling", "Timeout")
 	if showReplay {
 		headers = append(headers, "Replay ID")
 	}
@@ -622,11 +622,15 @@ func runInvocationBrowsers(cmd *cobra.Command, args []string) error {
 			}
 			row = append(row, leasedAt)
 		}
+		challenge := "-"
+		if label, enabled := reportedChallengeHandling(browser.ChallengeHandling, browser.CaptchaSolver); label != "" {
+			challenge = fmt.Sprintf("%t", enabled)
+		}
 		row = append(row,
 			util.OrDash(browser.Region),
 			formatBrowserPlatform(browser.Platform),
 			fmt.Sprintf("%v", browser.Headless),
-			fmt.Sprintf("%v", browser.Stealth),
+			challenge,
 			fmt.Sprintf("%d", browser.TimeoutSeconds),
 		)
 		if showReplay {

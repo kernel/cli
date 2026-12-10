@@ -196,7 +196,7 @@ func TestBrowserPoolsCreate_WithRegion(t *testing.T) {
 	assert.Error(t, c.Create(context.Background(), BrowserPoolsCreateInput{Size: 1, Region: "emea"}))
 }
 
-func TestBrowserPoolsCreateAndUpdate_CaptchaSolver(t *testing.T) {
+func TestBrowserPoolsCreateAndUpdate_ChallengeHandlingAndLegacySolver(t *testing.T) {
 	setupStdoutCapture(t)
 
 	var created kernel.BrowserPoolNewParams
@@ -228,6 +228,26 @@ func TestBrowserPoolsCreateAndUpdate_CaptchaSolver(t *testing.T) {
 	updatedJSON, err := json.Marshal(updated)
 	require.NoError(t, err)
 	assert.Contains(t, string(updatedJSON), `"captcha_solver":{"enabled":false}`)
+
+	require.NoError(t, c.Create(context.Background(), BrowserPoolsCreateInput{
+		Size:              1,
+		ChallengeHandling: BoolFlag{Set: true, Value: false},
+		ProxyMode:         "auto",
+	}))
+	createdJSON, err = json.Marshal(created)
+	require.NoError(t, err)
+	assert.Contains(t, string(createdJSON), `"challenge_handling":{"enabled":false}`)
+	assert.Contains(t, string(createdJSON), `"proxy":{"mode":"auto"}`)
+	assert.NotContains(t, string(createdJSON), `"captcha_solver"`)
+
+	require.NoError(t, c.Update(context.Background(), BrowserPoolsUpdateInput{
+		IDOrName:          "pool-1",
+		ChallengeHandling: BoolFlag{Set: true, Value: true},
+	}))
+	updatedJSON, err = json.Marshal(updated)
+	require.NoError(t, err)
+	assert.Contains(t, string(updatedJSON), `"challenge_handling":{"enabled":true}`)
+	assert.NotContains(t, string(updatedJSON), `"captcha_solver"`)
 
 	err = c.Create(context.Background(), BrowserPoolsCreateInput{
 		Size:          1,
@@ -835,7 +855,7 @@ func TestBrowserPoolsUpdate_RejectsInvalidDurableInputs(t *testing.T) {
 		{
 			name:    "invalid proxy mode",
 			input:   BrowserPoolsUpdateInput{ProxyMode: "bogus"},
-			wantErr: `unknown proxy mode "bogus": must be one of direct, default`,
+			wantErr: `unknown proxy mode "bogus": must be one of direct, auto, default`,
 		},
 		{
 			name:    "conflicting start URL flags",

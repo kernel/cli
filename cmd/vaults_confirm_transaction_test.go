@@ -40,7 +40,7 @@ func TestVaultConfirmTransactionBody(t *testing.T) {
 			stdin := ""
 			switch input {
 			case "params":
-				args = append(args, "--params", confirmTransactionFixture)
+				args = append(args, "--params", strings.Replace(confirmTransactionFixture, `"USD"`, `"uSd"`, 1))
 			case "file":
 				path := filepath.Join(t.TempDir(), "confirmation.json")
 				require.NoError(t, os.WriteFile(path, []byte(confirmTransactionFixture), 0600))
@@ -79,7 +79,7 @@ func TestVaultConfirmTransactionInvalidParamsDoNotRequest(t *testing.T) {
 		"status":           {`"approved"`, `"UNKNOWN"`, `42`},
 		"transaction_type": {`"purchase"`, `"SALE"`, `false`},
 		"amount":           {`-1`, `1000001`, `100.5`, `100.0`, `"100"`, `9223372036854775808`},
-		"currency":         {`"usd"`, `"US"`, `"USDD"`, `"U1D"`, `123`},
+		"currency":         {`"US"`, `"USDD"`, `"U1D"`, `"USD "`, `123`},
 		"occurred_at":      {`"2026-09-01"`, `"2026-09-01T12:00:00"`, `"not-a-date"`, `42`},
 	} {
 		for _, value := range values {
@@ -185,8 +185,8 @@ func TestVaultConfirmTransactionHelpUsesCurrentAmountMaximum(t *testing.T) {
 	assert.Contains(t, cmd.Long, "order_id")
 	assert.Contains(t, cmd.Long, "order_url")
 	assert.Contains(t, cmd.Long, "failure_code")
-	assert.Contains(t, cmd.Long, "Shop Pay accepts only PURCHASE, AUTHORIZATION,")
-	assert.Contains(t, cmd.Long, "or CAPTURE")
+	assert.Contains(t, cmd.Long, "Shop Pay accepts only PURCHASE, AUTHORIZATION, or CAPTURE")
+	assert.Contains(t, cmd.Long, "case-insensitive ISO 4217 code")
 	assert.NotContains(t, cmd.Long, "0..50000")
 }
 

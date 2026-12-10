@@ -221,7 +221,8 @@ func TestVaultAuthorizeBrowserTargetByProvider(t *testing.T) {
 		{"Link card requires page url", requestedCardFixture, []string{"--browser-id", "browser-1"}, "", "take --browser-id and --page-url together"},
 		{"Link payment_request requires page url", linkPaymentRequestFixture, []string{"--browser-id", "browser-1"}, "", "take --browser-id and --page-url together"},
 		{"Shop Pay card requires page url", shopPayCardFixture, []string{"--browser-id", "browser-1"}, "", "take --browser-id and --page-url together"},
-		{"VGS card rejects browser", vgsRequestedCardFixture, []string{"--browser-id", "browser-1"}, "", "only apply to KERNEL cards"},
+		{"VGS card browser only", vgsRequestedCardFixture, []string{"--browser-id", "browser-1"}, `{"type":"authorize","browser_id":"browser-1"}`, ""},
+		{"VGS card rejects page url", vgsRequestedCardFixture, []string{"--browser-id", "browser-1", "--page-url", "https://shop.example/checkout"}, "", "VGS cards take --browser-id without --page-url"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			posts := 0
