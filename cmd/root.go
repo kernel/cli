@@ -94,7 +94,7 @@ func isAuthExempt(cmd *cobra.Command) bool {
 
 	// Check if the top-level command is in the exempt list
 	switch topLevel.Name() {
-	case "login", "logout", "help", "completion", "create", "mcp", "upgrade", "status":
+	case "login", "logout", "help", "completion", "create", "mcp", "upgrade", "status", "rex":
 		return true
 	case "auth":
 		// Only exempt the auth command itself (status display), not its subcommands
@@ -180,6 +180,7 @@ func init() {
 	rootCmd.AddCommand(upgradeCmd)
 	rootCmd.AddCommand(statusCmd)
 	rootCmd.AddCommand(searchCmd)
+	rootCmd.AddCommand(newRexCommand())
 
 	rootCmd.PersistentPostRunE = func(cmd *cobra.Command, args []string) error {
 		// running synchronously so we never slow the command
