@@ -66,7 +66,7 @@ const linkAuthorizeServerErrorGuidance = "if the browser was not created with --
 
 // parseVaultAuthorizeCheckout returns the authorize request for --browser-id and --page-url,
 // or nil when neither flag is set. --browser-id alone names the browser that will pay with a
-// Kernel card; --page-url always needs --browser-id.
+// Kernel or VGS card; --page-url always needs --browser-id.
 func parseVaultAuthorizeCheckout(cmd *cobra.Command, operation string) (*kernel.AuthorizeVaultItemOperationRequestParam, error) {
 	browserSet, pageSet := cmd.Flags().Changed("browser-id"), cmd.Flags().Changed("page-url")
 	if !browserSet && !pageSet {
@@ -103,12 +103,12 @@ func parseVaultAuthorizeCheckout(cmd *cobra.Command, operation string) (*kernel.
 	return request, nil
 }
 
-// validateVaultAuthorizeTarget checks authorize flags against the item: a KERNEL card takes
-// --browser-id alone, while Link cards/payment_request items and Shop Pay cards take both flags.
+// validateVaultAuthorizeTarget checks whether the item takes a browser alone
+// (Kernel or VGS card) or a browser and page together (Link or Shop Pay).
 func validateVaultAuthorizeTarget(item *kernel.VaultItemUnion, linkPurchase bool, authorize *kernel.AuthorizeVaultItemOperationRequestParam) error {
-	if item.Type == "card" && item.Spec.Provider == "kernel" {
+	if item.Type == "card" && (item.Spec.Provider == "kernel" || item.Spec.Provider == "vgs") {
 		if authorize.PageURL.Valid() {
-			return fmt.Errorf("KERNEL cards take --browser-id without --page-url; authorize was not invoked")
+			return fmt.Errorf("%s cards take --browser-id without --page-url; authorize was not invoked", strings.ToUpper(item.Spec.Provider))
 		}
 		return nil
 	}
@@ -118,7 +118,7 @@ func validateVaultAuthorizeTarget(item *kernel.VaultItemUnion, linkPurchase bool
 		}
 		return nil
 	}
-	return fmt.Errorf("--browser-id and --page-url only apply to KERNEL cards, Link cards or payment_request items, and Shop Pay cards; authorize was not invoked")
+	return fmt.Errorf("--browser-id and --page-url only apply to KERNEL cards, VGS cards, Link cards or payment_request items, and Shop Pay cards; authorize was not invoked")
 }
 
 // linkAuthorizeError keeps the API's error code and message and adds the recovery step.

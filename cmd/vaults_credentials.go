@@ -103,6 +103,10 @@ const vaultOnePasswordFillOutcomeHelp = `1Password fill results:
 - fill_unknown means the form may have been filled or submitted without a conclusive
   result. inspect the page. never retry a fill automatically.
 
+1pw_fill does not fill while the browser captures network telemetry. if it reports
+network_telemetry_enabled, turn off network capture with 'kernel browsers update
+<browser-id> --telemetry=network=false' before retrying.
+
 error_code is the extension's identifier, not a raw error, secret, or page content.
 it is included for fill_failed and when the extension reports a code for fill_unknown.
 new extension codes are returned unchanged with fill_unknown. for known codes:

@@ -592,6 +592,7 @@ type BrowsersCreateInput struct {
 	StandbyIdleTimeout   Int64Flag
 	Stealth              BoolFlag
 	CaptchaSolver        BoolFlag
+	ChallengeHandling    BoolFlag
 	Headless             BoolFlag
 	GPU                  BoolFlag
 	Memory               string
@@ -670,6 +671,7 @@ type BrowsersUpdateInput struct {
 	ClearProxy          bool
 	DisableDefaultProxy BoolFlag
 	CaptchaSolver       BoolFlag
+	ChallengeHandling   BoolFlag
 	ProfileID           string
 	ProfileName         string
 	ProfileSaveChanges  BoolFlag
@@ -878,7 +880,7 @@ func (b BrowsersCmd) Create(ctx context.Context, in BrowsersCreateInput) error {
 	if err := validateStartURLFlag(in.StartURL); err != nil {
 		return err
 	}
-	if err := validateStealthCaptchaFlags(in.Stealth, in.CaptchaSolver); err != nil {
+	if err := validateChallengeHandlingFlags(in.Stealth, in.ChallengeHandling, in.CaptchaSolver); err != nil {
 		return err
 	}
 	vaults, err := buildBrowserVaults(in.Vaults)
@@ -900,7 +902,9 @@ func (b BrowsersCmd) Create(ctx context.Context, in BrowsersCreateInput) error {
 	if in.Stealth.Set {
 		params.Stealth = kernel.Opt(in.Stealth.Value)
 	}
-	if in.CaptchaSolver.Set {
+	if in.ChallengeHandling.Set {
+		params.ChallengeHandling = browserChallengeHandlingParam(in.ChallengeHandling.Value)
+	} else if in.CaptchaSolver.Set {
 		params.CaptchaSolver = browserCaptchaSolverParam(in.CaptchaSolver.Value)
 	}
 	if in.Headless.Set {
@@ -959,9 +963,7 @@ func (b BrowsersCmd) Create(ctx context.Context, in BrowsersCreateInput) error {
 		}
 	}
 
-	// Add proxy if specified. Omitting it lets the browser default apply:
-	// Kernel's default stealth proxy when CAPTCHA solving is enabled and direct
-	// egress otherwise.
+	// With no proxy flag, new sessions use direct egress unless stealth is enabled.
 	sel := proxySelection{ID: in.ProxyID, Name: in.ProxyName, Mode: in.ProxyMode}
 	if sel.set() {
 		proxy, err := buildProxyConfigParam(sel)
@@ -1092,7 +1094,9 @@ func (b BrowsersCmd) Create(ctx context.Context, in BrowsersCreateInput) error {
 	tableData = appendStandbyIdleTimeoutRow(tableData, browser.StandbyIdleTimeoutSeconds)
 	tableData = appendReplayRows(tableData, browser.Replay.ReplayID, browser.Replay.ReplayViewURL, browser.Replay.StartedAt, browser.Replay.FinishedAt)
 	tableData = append(tableData, []string{"Host OS", formatBrowserPlatform(browser.Platform)})
-	tableData = append(tableData, []string{"CAPTCHA Solver", fmt.Sprintf("%t", browser.CaptchaSolver.Enabled)})
+	if label, enabled := reportedChallengeHandling(browser.ChallengeHandling, browser.CaptchaSolver); label != "" {
+		tableData = append(tableData, []string{label, strconv.FormatBool(enabled)})
+	}
 	if browser.Fingerprint.Os != "" {
 		tableData = append(tableData, []string{"Fingerprint OS", string(browser.Fingerprint.Os)})
 	}
@@ -1121,7 +1125,9 @@ func printBrowserPoolAcquireResult(resp *kernel.BrowserPoolAcquireResponse) {
 	tableData = appendStandbyIdleTimeoutRow(tableData, resp.StandbyIdleTimeoutSeconds)
 	tableData = appendReplayRows(tableData, resp.Replay.ReplayID, resp.Replay.ReplayViewURL, resp.Replay.StartedAt, resp.Replay.FinishedAt)
 	tableData = append(tableData, []string{"Host OS", formatBrowserPlatform(resp.Platform)})
-	tableData = append(tableData, []string{"CAPTCHA Solver", fmt.Sprintf("%t", resp.CaptchaSolver.Enabled)})
+	if label, enabled := reportedChallengeHandling(resp.ChallengeHandling, resp.CaptchaSolver); label != "" {
+		tableData = append(tableData, []string{label, strconv.FormatBool(enabled)})
+	}
 	if resp.Fingerprint.Os != "" {
 		tableData = append(tableData, []string{"Fingerprint OS", string(resp.Fingerprint.Os)})
 	}
@@ -1323,7 +1329,9 @@ func (b BrowsersCmd) Get(ctx context.Context, in BrowsersGetInput) error {
 	tableData = appendStandbyIdleTimeoutRow(tableData, browser.StandbyIdleTimeoutSeconds)
 	tableData = append(tableData, []string{"Headless", fmt.Sprintf("%t", browser.Headless)})
 	tableData = append(tableData, []string{"Stealth (deprecated)", fmt.Sprintf("%t", browser.Stealth)})
-	tableData = append(tableData, []string{"CAPTCHA Solver", fmt.Sprintf("%t", browser.CaptchaSolver.Enabled)})
+	if label, enabled := reportedChallengeHandling(browser.ChallengeHandling, browser.CaptchaSolver); label != "" {
+		tableData = append(tableData, []string{label, strconv.FormatBool(enabled)})
+	}
 	if browser.Fingerprint.Os != "" {
 		tableData = append(tableData, []string{"Fingerprint OS", string(browser.Fingerprint.Os)})
 	}
@@ -1358,8 +1366,7 @@ func (b BrowsersCmd) Get(ctx context.Context, in BrowsersGetInput) error {
 	if !browser.DeletedAt.IsZero() {
 		tableData = append(tableData, []string{"Deleted At", util.FormatLocal(browser.DeletedAt)})
 	}
-	// Only populated for deleted sessions, where "pending" means the usage figures
-	// above are not yet the final billed ones.
+	// A deleted session may still have pending usage.
 	if browser.UsageStatus != "" {
 		tableData = append(tableData, []string{"Usage Status", string(browser.UsageStatus)})
 	}
@@ -1457,7 +1464,7 @@ func browserUpdateProxySelection(in BrowsersUpdateInput) (proxySelection, error)
 
 	// --clear-proxy and --disable-default-proxy=false both ask for the browser
 	// default; only --disable-default-proxy=true forces direct egress.
-	sel.Mode = string(kernel.BrowserProxyModeDefault)
+	sel.Mode = string(kernel.BrowserProxyModeAuto)
 	if in.DisableDefaultProxy.Value {
 		sel.Mode = string(kernel.BrowserProxyModeDirect)
 	}
@@ -1467,6 +1474,13 @@ func browserUpdateProxySelection(in BrowsersUpdateInput) (proxySelection, error)
 func (b BrowsersCmd) Update(ctx context.Context, in BrowsersUpdateInput) error {
 	if err := validateJSONOutput(in.Output); err != nil {
 		return err
+	}
+	if err := validateChallengeHandlingFlags(BoolFlag{}, in.ChallengeHandling, in.CaptchaSolver); err != nil {
+		return err
+	}
+	requestedChallengeHandling := in.ChallengeHandling
+	if !requestedChallengeHandling.Set {
+		requestedChallengeHandling = in.CaptchaSolver
 	}
 
 	// Validate profile selection: at most one of profile-id or profile-name must be provided
@@ -1572,12 +1586,14 @@ func (b BrowsersCmd) Update(ctx context.Context, in BrowsersUpdateInput) error {
 	}
 
 	// Validate that at least one update option is provided
-	if !hasProxyChange && !in.CaptchaSolver.Set && !hasProfileChange && !hasViewportChange && in.Telemetry == "" && in.TelemetryCdpExclude == "" && !hasNameChange && !hasTagsChange && !hasStartURLChange && !hasLocationChange && !hasAllowedHostsChange && !hasBandwidthChange && !in.StandbyIdleTimeout.Set {
-		return fmt.Errorf("must specify at least one of: --proxy-id, --proxy-name, --proxy-mode, --clear-proxy, --disable-default-proxy, --captcha-solver, --profile-id, --profile-name, --viewport, --telemetry, --telemetry-cdp-exclude, --name, --clear-name, --tag, --clear-tags, --start-url, --timezone, --clear-timezone, --locale, --clear-locale, --allowed-host, --clear-allowed-hosts, --bandwidth-download-mbps, --bandwidth-upload-mbps, or --%s", standbyIdleTimeoutFlag)
+	if !hasProxyChange && !requestedChallengeHandling.Set && !hasProfileChange && !hasViewportChange && in.Telemetry == "" && in.TelemetryCdpExclude == "" && !hasNameChange && !hasTagsChange && !hasStartURLChange && !hasLocationChange && !hasAllowedHostsChange && !hasBandwidthChange && !in.StandbyIdleTimeout.Set {
+		return fmt.Errorf("must specify at least one of: --proxy-id, --proxy-name, --proxy-mode, --clear-proxy, --disable-default-proxy, --challenge-handling, --profile-id, --profile-name, --viewport, --telemetry, --telemetry-cdp-exclude, --name, --clear-name, --tag, --clear-tags, --start-url, --timezone, --clear-timezone, --locale, --clear-locale, --allowed-host, --clear-allowed-hosts, --bandwidth-download-mbps, --bandwidth-upload-mbps, or --%s", standbyIdleTimeoutFlag)
 	}
 
 	params := kernel.BrowserUpdateParams{Bandwidth: bandwidth, StandbyIdleTimeoutSeconds: standbyIdleTimeout}
-	if in.CaptchaSolver.Set {
+	if in.ChallengeHandling.Set {
+		params.ChallengeHandlingEnabled = kernel.Bool(in.ChallengeHandling.Value)
+	} else if in.CaptchaSolver.Set {
 		params.CaptchaSolverEnabled = kernel.Bool(in.CaptchaSolver.Value)
 	}
 
@@ -1687,8 +1703,9 @@ func (b BrowsersCmd) Update(ctx context.Context, in BrowsersUpdateInput) error {
 	}
 	// The rest of the update was applied, so print the result and report the
 	// mismatch on stderr where it can't corrupt -o json output.
-	if in.CaptchaSolver.Set && browser.CaptchaSolver.JSON.Enabled.Valid() && browser.CaptchaSolver.Enabled != in.CaptchaSolver.Value {
-		defer pterm.Warning.WithWriter(os.Stderr).Printfln("The API did not apply the requested CAPTCHA solver state: requested enabled=%t, but the browser reports enabled=%t. Check it with 'kernel browsers get %s'.", in.CaptchaSolver.Value, browser.CaptchaSolver.Enabled, browser.SessionID)
+	challengeLabel, challengeEnabled := reportedChallengeHandling(browser.ChallengeHandling, browser.CaptchaSolver)
+	if requestedChallengeHandling.Set && challengeLabel != "" && challengeEnabled != requestedChallengeHandling.Value {
+		defer pterm.Warning.WithWriter(os.Stderr).Printfln("The API did not apply the requested %s state: requested enabled=%t, but the browser reports enabled=%t. Check it with 'kernel browsers get %s'.", strings.ToLower(challengeLabel), requestedChallengeHandling.Value, challengeEnabled, browser.SessionID)
 	}
 
 	if in.Output == "json" {
@@ -1718,8 +1735,8 @@ func (b BrowsersCmd) Update(ctx context.Context, in BrowsersUpdateInput) error {
 	if hasProfileChange {
 		pterm.Info.Printf("Profile save changes: %t\n", browser.ProfileSaveChanges)
 	}
-	if in.CaptchaSolver.Set && browser.CaptchaSolver.JSON.Enabled.Valid() {
-		pterm.Info.Printf("CAPTCHA Solver: %t\n", browser.CaptchaSolver.Enabled)
+	if requestedChallengeHandling.Set && challengeLabel != "" {
+		pterm.Info.Printf("%s: %t\n", challengeLabel, challengeEnabled)
 	}
 	if hasStartURLChange {
 		pterm.Info.Printf("Start URL: %s\n", util.OrDash(browser.StartURL))
@@ -3402,14 +3419,21 @@ var browsersCreateCmd = &cobra.Command{
 
 The host platform defaults to Linux. --platform-os controls the operating system
 that runs the browser, while --fingerprint-os only changes what a Linux browser
-reports to websites. macOS browsers require an active paid Start-Up or Enterprise
-plan. They are headful and run only in us-east. Creation can fail with
+reports to websites. macOS browsers require an active Start-Up or Enterprise plan,
+including Start-Up trials. Other plans get insufficient_plan. macOS browsers are
+headful and run only in us-east. Creation can fail with
 platform_unavailable when no macOS capacity is configured. On macOS, the command
 reports unsupported_configuration and lists the offending options if you set
 --headless=true, --memory, --gpu, --video-memory, --profile-id, --profile-name,
 --fingerprint-os, --bandwidth-download-mbps, --bandwidth-upload-mbps,
 --standby-idle-timeout-seconds, or a --region other than us-east.
 --locale and --timezone overrides do not change placement.
+
+Use --challenge-handling to handle challenges such as CAPTCHAs automatically.
+It is off by default. Enabling it alone keeps direct egress; choose a proxy
+separately if needed. Use only one of --proxy-id, --proxy-name, or --proxy-mode.
+With no proxy flag, --stealth=true selects Kernel's default stealth proxy and
+also enables challenge handling. Do not combine it with --challenge-handling=false.
 
 After the last CDP, WebDriver, or live view connection closes, the browser waits
 for --standby-idle-timeout-seconds before entering standby. A shorter wait reduces
@@ -3469,6 +3493,9 @@ The standby idle timeout measures how long the browser waits after its last
 connection closes before entering standby. It is omitted when the browser uses
 the platform default.
 
+With --output=json, usage metrics are included for live sessions when available.
+For deleted sessions, use --include-deleted; usage is available once its status is ready.
+
 Use --include-cost to request the session's provisional usage cost. Cost is
 omitted by default and is not returned by browser list or other browser commands.
 A provisional amount is gross browser-meter spend before credits, subscriptions,
@@ -3526,8 +3553,8 @@ var browsersUpdateCmd = &cobra.Command{
 
 Supported operations:
   - Select a proxy by ID or name (--proxy-id or --proxy-name)
-  - Change proxy egress mode (--proxy-mode=direct or --proxy-mode=default)
-  - Enable or disable automatic CAPTCHA solving (--captcha-solver or --captcha-solver=false)
+  - Change proxy egress mode (--proxy-mode=direct or --proxy-mode=auto)
+  - Enable or disable automatic challenge handling (--challenge-handling or --challenge-handling=false)
   - Load a profile into a session that doesn't have one (--profile-id or --profile-name)
   - Change viewport dimensions (--viewport)
   - Force viewport resize during active live view or recording (--force with --viewport)
@@ -3542,9 +3569,11 @@ Supported operations:
 Notes:
   - --standby-idle-timeout-seconds is not supported on GPU browsers or macOS browsers.
     A browser acquired from a pool returns to the platform default when released.
-  - --captcha-solver applies immediately without restarting the browser or interrupting the current page.
-    It is available on browsers created with the solver and on macOS browsers. Omit the flag to leave
-    the solver unchanged.
+  - --challenge-handling applies immediately without restarting the browser or interrupting the current page.
+    It is available on browsers created with challenge handling enabled and on macOS browsers. Omit it
+    to leave the setting unchanged.
+  - Use only one proxy flag. --proxy-mode=auto restores automatic egress after a selected proxy.
+    Changing the proxy does not change challenge handling.
   - Bandwidth limits can't be changed on macOS or pooled browsers. If the browser can't apply a change
     right now, retry later. The limits don't appear in browser command output.
   - Profiles can only be loaded into sessions that don't already have a profile.
@@ -3622,10 +3651,11 @@ func init() {
 	addJSONOutputFlag(browsersUpdateCmd)
 	browsersUpdateCmd.Flags().String("proxy-id", "", "ID of the proxy to use for the browser session (mutually exclusive with --proxy-name and --proxy-mode)")
 	browsersUpdateCmd.Flags().String("proxy-name", "", "Name of the proxy to use for the browser session; must match exactly one active proxy in the project (mutually exclusive with --proxy-id and --proxy-mode)")
-	browsersUpdateCmd.Flags().String("proxy-mode", "", "Proxy egress mode instead of a selected proxy: 'direct' for no proxy, or 'default' for Kernel's default stealth proxy when CAPTCHA solving is enabled and direct egress otherwise")
-	browsersUpdateCmd.Flags().Bool("clear-proxy", false, "Drop the selected proxy and restore default egress (same as --proxy-mode=default): Kernel's default stealth proxy with CAPTCHA solving, direct otherwise")
-	browsersUpdateCmd.Flags().Bool("disable-default-proxy", false, "Connect directly instead of through the default stealth proxy (same as --proxy-mode=direct); CAPTCHA solving remains enabled; use --disable-default-proxy=false to restore default egress")
-	browsersUpdateCmd.Flags().Bool("captcha-solver", false, "Enable or disable the CAPTCHA solver immediately (browsers created with the solver or macOS browsers only); use --captcha-solver=false to disable, or omit to leave unchanged")
+	browsersUpdateCmd.Flags().String("proxy-mode", "", proxyModeHelp+"; omit all proxy flags to keep the current proxy configuration")
+	browsersUpdateCmd.Flags().Bool("clear-proxy", false, "Drop the selected proxy and restore automatic egress (same as --proxy-mode=auto)")
+	browsersUpdateCmd.Flags().Bool("disable-default-proxy", false, "Deprecated: use --proxy-mode=direct to connect without a proxy or --proxy-mode=auto to restore automatic egress. Does not change challenge handling")
+	browsersUpdateCmd.Flags().Bool("challenge-handling", false, "Enable or disable challenge handling immediately (browsers created with it enabled or macOS browsers only); omit to leave unchanged")
+	browsersUpdateCmd.Flags().Bool("captcha-solver", false, captchaSolverAliasHelp)
 	browsersUpdateCmd.Flags().Int64("bandwidth-download-mbps", 0, "Download limit (internet to browser) in Mbps (1-300); omit to leave unchanged or set to 300 to restore the default")
 	browsersUpdateCmd.Flags().Int64("bandwidth-upload-mbps", 0, "Upload limit (browser to internet) in Mbps (1-300); omit to leave unchanged or set to 300 to restore the default")
 	browsersUpdateCmd.Flags().Int64(standbyIdleTimeoutFlag, 0, "Seconds after the last connection closes before standby (10-300); omit to leave unchanged")
@@ -3634,7 +3664,7 @@ func init() {
 	browsersUpdateCmd.Flags().Bool("save-changes", false, "If set, save changes back to the profile when the session ends")
 	browsersUpdateCmd.Flags().String("viewport", "", "Browser viewport WIDTHxHEIGHT[@RATE] (positive dimensions; headful browsers require width and height of at least 64)")
 	browsersUpdateCmd.Flags().Bool("force", false, "Force viewport resize even when a live view or recording/replay is active")
-	browsersUpdateCmd.Flags().String("telemetry", "", "Update telemetry: --telemetry=all (reset to default set), --telemetry=off (disable), or merge a comma-separated category list into the current selection. "+telemetryCategoryFlagHelp)
+	browsersUpdateCmd.Flags().String("telemetry", "", "Update telemetry: --telemetry=all (reset to default set), --telemetry=off (disable), or merge a comma-separated category list into the current selection. "+telemetryCategoryFlagHelp+" "+networkTelemetryVaultHelp)
 	browsersUpdateCmd.Flags().String("telemetry-cdp-exclude", "", "Leave the named CDP methods out of control telemetry's cdp_command events, comma-separated (e.g. Input.dispatchMouseEvent,Page.captureScreenshot); --telemetry-cdp-exclude=none clears the list. Excluded commands are still relayed to the browser, they just produce no event")
 	browsersUpdateCmd.Flags().String("name", "", "Set a new unique name for the browser session (mutually exclusive with --clear-name)")
 	browsersUpdateCmd.Flags().Bool("clear-name", false, "Clear the browser session name")
@@ -3940,14 +3970,15 @@ unrestricted code execution inside the browser VM and is not sandboxed.`,
 
 	// Add flags for create command
 	addJSONOutputFlag(browsersCreateCmd)
-	browsersCreateCmd.Flags().BoolP("stealth", "s", false, "Deprecated compatibility mode: enable CAPTCHA solving and Kernel's default stealth proxy together; use --captcha-solver and --proxy-mode instead")
-	browsersCreateCmd.Flags().Bool("captcha-solver", false, "Enable automatic CAPTCHA solving; does not change proxy egress, so select --proxy-mode=default for Kernel's default stealth proxy")
+	browsersCreateCmd.Flags().BoolP("stealth", "s", false, "Deprecated: enable challenge handling and use Kernel's default stealth proxy if no proxy is set. Off by default; prefer --challenge-handling and --proxy-mode")
+	browsersCreateCmd.Flags().Bool("challenge-handling", false, "Automatically handle challenges such as CAPTCHAs (off by default); does not select a proxy")
+	browsersCreateCmd.Flags().Bool("captcha-solver", false, captchaSolverAliasHelp)
 	browsersCreateCmd.Flags().BoolP("headless", "H", false, "Launch browser without GUI access")
 	browsersCreateCmd.Flags().Bool("gpu", false, "Launch browser with hardware-accelerated GPU rendering")
 	browsersCreateCmd.Flags().String("memory", "", "Memory for a non-GPU browser session. Headless: '1GiB' (default), '2GiB' or '4GiB'. Headful: '8GiB' (default) or '16GiB'")
 	browsersCreateCmd.Flags().String("video-memory", "", "Video memory (VRAM) for a GPU browser session (requires --gpu): '3GiB' (default, 4 vCPU/6GiB memory) or '6GiB' (8 vCPU/12GiB memory)")
-	browsersCreateCmd.Flags().String("fingerprint-os", "", "Closed beta browser fingerprint OS override: linux or macos. Contact Kernel to enable; requires --captcha-solver=true, --headless=false, --gpu=false, and default memory")
-	browsersCreateCmd.Flags().String("platform-os", "", "Browser host OS: linux (default) or macos (active paid Start-Up or Enterprise plan, headful, us-east only, subject to capacity); see command help for configuration restrictions")
+	browsersCreateCmd.Flags().String("fingerprint-os", "", "Closed beta browser fingerprint OS override: linux or macos. Contact Kernel to enable; requires --challenge-handling, --headless=false, --gpu=false, and default memory")
+	browsersCreateCmd.Flags().String("platform-os", "", "Browser host OS: linux (default) or macos (active Start-Up or Enterprise plan, including Start-Up trials; headful, us-east only, subject to capacity). See command help for configuration restrictions")
 	browsersCreateCmd.Flags().Int64("bandwidth-download-mbps", 0, "Download limit (internet to browser) in Mbps (1-300; default 300)")
 	browsersCreateCmd.Flags().Int64("bandwidth-upload-mbps", 0, "Upload limit (browser to internet) in Mbps (1-300; default 300)")
 	browsersCreateCmd.Flags().String("invocation-id", "", "Associate the browser session with an invocation")
@@ -3959,7 +3990,7 @@ unrestricted code execution inside the browser VM and is not sandboxed.`,
 	browsersCreateCmd.Flags().Bool("save-changes", false, "If set, save changes back to the profile when the session ends")
 	browsersCreateCmd.Flags().String("proxy-id", "", "Proxy ID to use for the browser session (mutually exclusive with --proxy-name and --proxy-mode)")
 	browsersCreateCmd.Flags().String("proxy-name", "", "Proxy name to use for the browser session; must match exactly one active proxy in the project (mutually exclusive with --proxy-id and --proxy-mode)")
-	browsersCreateCmd.Flags().String("proxy-mode", "", "Proxy egress mode instead of a selected proxy: 'direct' for no proxy, or 'default' for Kernel's default stealth proxy when CAPTCHA solving is enabled and direct egress otherwise")
+	browsersCreateCmd.Flags().String("proxy-mode", "", proxyModeHelp)
 	browsersCreateCmd.Flags().String("region", "", "Geographic region for the session: 'us-east', 'us-west', 'eu-west', or 'ap-southeast'. Fixed once the session is created; requires a Start-Up or Enterprise plan and defaults to us-east")
 	browsersCreateCmd.Flags().StringSlice("private-host", nil, "Destinations the browser reaches directly through its own network instead of Kernel-managed egress, for private hosts on a VPN or tunnel the session joins (repeat or comma-separated, max 32). Accepts hostname patterns ('*.example.ts.net'), IPs ('10.1.30.63', '[fd00::1]'), and private CIDRs ('100.64.0.0/10'). Replaces the default private ranges (RFC1918, 100.64.0.0/10, fc00::/7); omit to keep them. Fixed once the session is created")
 	browsersCreateCmd.Flags().StringSlice("allowed-host", nil, "Set an egress allowlist at creation: the only destinations the browser may reach through Kernel-managed egress (repeat or comma-separated, max 100); anything else is refused with a 403 (network_policy_denied). Filters Kernel-managed egress only, not all browser VM traffic. Accepts exact hostnames ('example.com'), a leading wildcard matching subdomains only ('*.example.com'), public IPs ('8.8.8.8', '[2001:4860:4860::8888]'), and public CIDRs ('8.8.4.0/24'). No ports, paths, or schemes. --start-url must be allowed. Omit for unfiltered egress; an empty list is invalid. Requires proxy v3; cannot be combined with --pool-id or --pool-name, even with --yes. An existing list can be replaced or removed with 'browsers update'; it cannot be added later if omitted at creation or removed")
@@ -3974,7 +4005,7 @@ unrestricted code execution inside the browser VM and is not sandboxed.`,
 	browsersCreateCmd.Flags().StringArray("vault", nil, "Vault ID or name to attach for credential/card fill at creation (repeatable, max 20; incompatible with pools; see vaults --help)")
 	browsersCreateCmd.Flags().String("pool-id", "", "Browser pool ID to acquire from (mutually exclusive with --pool-name)")
 	browsersCreateCmd.Flags().String("pool-name", "", "Browser pool name to acquire from (mutually exclusive with --pool-id)")
-	browsersCreateCmd.Flags().String("telemetry", "", "Configure telemetry (opt-in): --telemetry=all (default set), --telemetry=off (disable), or a comma-separated category list that overrides the default set. "+telemetryCategoryFlagHelp)
+	browsersCreateCmd.Flags().String("telemetry", "", "Configure telemetry (opt-in): --telemetry=all (default set), --telemetry=off (disable), or a comma-separated category list that overrides the default set. "+telemetryCategoryFlagHelp+" "+networkTelemetryVaultHelp)
 	browsersCreateCmd.Flags().String("telemetry-cdp-exclude", "", "Leave the named CDP methods out of control telemetry's cdp_command events, comma-separated (e.g. Input.dispatchMouseEvent,Page.captureScreenshot); --telemetry-cdp-exclude=none clears the list. Excluded commands are still relayed to the browser, they just produce no event")
 	browsersCreateCmd.Flags().String("telemetry-export-otlp", "", "Export captured telemetry over OTLP to one of the org's configured destinations, by ID or name; --telemetry-export-otlp=off disables export. Implies --telemetry=all when --telemetry is not set, since export requires capture")
 	browsersCreateCmd.Flags().String("telemetry-storage", "", "Whether to persist captured telemetry to Kernel storage: on (default) or off. Turning storage off requires --telemetry-export-otlp=<destination> in the same command, so events are only available on the live stream and through the export; it cannot be changed after the browser is created")
@@ -4098,7 +4129,6 @@ func runBrowsersCreate(cmd *cobra.Command, args []string) error {
 
 	// Get flag values
 	stealthVal, _ := cmd.Flags().GetBool("stealth")
-	captchaSolverVal, _ := cmd.Flags().GetBool("captcha-solver")
 	headlessVal, _ := cmd.Flags().GetBool("headless")
 	gpuVal, _ := cmd.Flags().GetBool("gpu")
 	memory, _ := cmd.Flags().GetString("memory")
@@ -4274,7 +4304,8 @@ func runBrowsersCreate(cmd *cobra.Command, args []string) error {
 		TimeoutSeconds:       timeout,
 		StandbyIdleTimeout:   standbyIdleTimeout,
 		Stealth:              BoolFlag{Set: cmd.Flags().Changed("stealth"), Value: stealthVal},
-		CaptchaSolver:        BoolFlag{Set: cmd.Flags().Changed("captcha-solver"), Value: captchaSolverVal},
+		CaptchaSolver:        readBoolFlag(cmd.Flags(), "captcha-solver"),
+		ChallengeHandling:    readBoolFlag(cmd.Flags(), "challenge-handling"),
 		Headless:             BoolFlag{Set: cmd.Flags().Changed("headless"), Value: headlessVal},
 		GPU:                  BoolFlag{Set: cmd.Flags().Changed("gpu"), Value: gpuVal},
 		Memory:               memory,
@@ -4401,7 +4432,6 @@ func runBrowsersUpdate(cmd *cobra.Command, args []string) error {
 	proxyMode, _ := cmd.Flags().GetString("proxy-mode")
 	clearProxy, _ := cmd.Flags().GetBool("clear-proxy")
 	disableDefaultProxy, _ := cmd.Flags().GetBool("disable-default-proxy")
-	captchaSolver, _ := cmd.Flags().GetBool("captcha-solver")
 	profileID, _ := cmd.Flags().GetString("profile-id")
 	profileName, _ := cmd.Flags().GetString("profile-name")
 	saveChanges, _ := cmd.Flags().GetBool("save-changes")
@@ -4432,7 +4462,8 @@ func runBrowsersUpdate(cmd *cobra.Command, args []string) error {
 		ProxyMode:                 proxyMode,
 		ClearProxy:                clearProxy,
 		DisableDefaultProxy:       BoolFlag{Set: cmd.Flags().Changed("disable-default-proxy"), Value: disableDefaultProxy},
-		CaptchaSolver:             BoolFlag{Set: cmd.Flags().Changed("captcha-solver"), Value: captchaSolver},
+		CaptchaSolver:             readBoolFlag(cmd.Flags(), "captcha-solver"),
+		ChallengeHandling:         readBoolFlag(cmd.Flags(), "challenge-handling"),
 		ProfileID:                 profileID,
 		ProfileName:               profileName,
 		ProfileSaveChanges:        BoolFlag{Set: cmd.Flags().Changed("save-changes"), Value: saveChanges},

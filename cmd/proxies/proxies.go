@@ -43,7 +43,8 @@ Proxy types (from best to worst for bot detection):
 Country targeting:
 - isp defaults to US when --country and --ip-address are omitted
 - an ISP --ip-address uses that reserved IP's country unless --country is also set
-- residential and mobile use the global pool without country targeting when --country is omitted
+- residential defaults to US; pass --country explicitly if you use --city
+- mobile uses the global pool without country targeting when --country is omitted
 
 Use kernel proxy-ips list to find active reserved IPs. Omit --ip-address to let Kernel choose an ISP exit IP.
 
@@ -133,7 +134,7 @@ func init() {
 	proxiesCreateCmd.Flags().String("ip-address", "", "Active reserved exit IP to pin an ISP proxy to; must match --country when both are set")
 
 	// Location flags (isp, residential, mobile)
-	proxiesCreateCmd.Flags().String("country", "", "ISO 3166 country code or EU (ISP supports US, GB, FR, DE, SG, KR and defaults to US, or to --ip-address's country when set; residential and mobile use the global pool when omitted)")
+	proxiesCreateCmd.Flags().String("country", "", "ISO 3166 country code or EU (ISP supports US, GB, FR, DE, SG, KR and defaults to US, or to --ip-address's country when set; residential defaults to US; mobile uses the global pool when omitted)")
 	proxiesCreateCmd.Flags().String("city", "", "City name (no spaces, e.g. sanfrancisco)")
 	proxiesCreateCmd.Flags().String("state", "", "Two-letter state code")
 	proxiesCreateCmd.Flags().String("zip", "", "US ZIP code")

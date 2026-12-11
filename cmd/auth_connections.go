@@ -54,6 +54,7 @@ type AuthConnectionCreateInput struct {
 	Locale              string
 	Stealth             BoolFlag
 	CaptchaSolver       BoolFlag
+	ChallengeHandling   BoolFlag
 	SaveCredentials     bool
 	NoSaveCredentials   bool
 	HealthCheckInterval int
@@ -97,6 +98,7 @@ type AuthConnectionUpdateInput struct {
 	ClearLocale            bool
 	Stealth                BoolFlag
 	CaptchaSolver          BoolFlag
+	ChallengeHandling      BoolFlag
 	SaveCredentials        BoolFlag
 	HealthCheckInterval    int
 	HealthCheckIntervalSet bool
@@ -133,6 +135,7 @@ type AuthConnectionLoginInput struct {
 	Region              string
 	Stealth             BoolFlag
 	CaptchaSolver       BoolFlag
+	ChallengeHandling   BoolFlag
 	RecordSession       BoolFlag
 	SkillMode           string
 	Telemetry           string
@@ -186,7 +189,7 @@ func (c AuthConnectionCmd) Create(ctx context.Context, in AuthConnectionCreateIn
 	if in.ProfileName == "" {
 		return fmt.Errorf("--profile-name is required")
 	}
-	if err := validateStealthCaptchaFlags(in.Stealth, in.CaptchaSolver); err != nil {
+	if err := validateChallengeHandlingFlags(in.Stealth, in.ChallengeHandling, in.CaptchaSolver); err != nil {
 		return err
 	}
 
@@ -251,7 +254,9 @@ func (c AuthConnectionCmd) Create(ctx context.Context, in AuthConnectionCreateIn
 	if in.Stealth.Set {
 		params.ManagedAuthCreateRequest.Browser.Stealth = kernel.Opt(in.Stealth.Value)
 	}
-	if in.CaptchaSolver.Set {
+	if in.ChallengeHandling.Set {
+		params.ManagedAuthCreateRequest.Browser.ChallengeHandling = browserChallengeHandlingParam(in.ChallengeHandling.Value)
+	} else if in.CaptchaSolver.Set {
 		params.ManagedAuthCreateRequest.Browser.CaptchaSolver = browserCaptchaSolverParam(in.CaptchaSolver.Value)
 	}
 	if in.Locale != "" {
@@ -349,8 +354,8 @@ func managedAuthBrowserRows(cfg kernel.ManagedAuthBrowserConfig) pterm.TableData
 	if cfg.JSON.Stealth.Valid() {
 		rows = append(rows, []string{"Browser Stealth (deprecated)", fmt.Sprintf("%t", cfg.Stealth)})
 	}
-	if cfg.JSON.CaptchaSolver.Valid() {
-		rows = append(rows, []string{"Browser CAPTCHA Solver", fmt.Sprintf("%t", cfg.CaptchaSolver.Enabled)})
+	if label, enabled := reportedChallengeHandling(cfg.ChallengeHandling, cfg.CaptchaSolver); label != "" {
+		rows = append(rows, []string{"Browser " + label, fmt.Sprintf("%t", enabled)})
 	}
 	if cfg.Telemetry.Enabled || len(telemetryEnabledCategories(kernel.BrowserTelemetryConfig{Browser: cfg.Telemetry.Browser})) > 0 {
 		rows = append(rows, []string{"Browser Telemetry", formatManagedAuthTelemetry(cfg.Telemetry)})
@@ -362,7 +367,7 @@ func (c AuthConnectionCmd) Update(ctx context.Context, in AuthConnectionUpdateIn
 	if err := validateJSONOutput(in.Output); err != nil {
 		return err
 	}
-	if err := validateStealthCaptchaFlags(in.Stealth, in.CaptchaSolver); err != nil {
+	if err := validateChallengeHandlingFlags(in.Stealth, in.ChallengeHandling, in.CaptchaSolver); err != nil {
 		return err
 	}
 
@@ -428,7 +433,7 @@ func (c AuthConnectionCmd) Update(ctx context.Context, in AuthConnectionUpdateIn
 	// A proxy is selected by ID or name, so an empty value is not a way to clear it:
 	// dropping back to the connection's default egress is a mode change.
 	if (in.ProxyIDSet && in.ProxyID == "") || (in.ProxyNameSet && in.ProxyName == "") {
-		return fmt.Errorf("proxy selection requires a non-empty value; use --proxy-mode=default to drop the selected proxy, or --proxy-mode=direct for direct egress")
+		return fmt.Errorf("proxy selection requires a non-empty value; use --proxy-mode=auto to drop the selected proxy, or --proxy-mode=direct for direct egress")
 	}
 
 	sel := proxySelection{ID: in.ProxyID, Name: in.ProxyName, Mode: in.ProxyMode}
@@ -454,7 +459,10 @@ func (c AuthConnectionCmd) Update(ctx context.Context, in AuthConnectionUpdateIn
 		params.ManagedAuthUpdateRequest.Browser.Stealth = kernel.Opt(in.Stealth.Value)
 		hasChanges = true
 	}
-	if in.CaptchaSolver.Set {
+	if in.ChallengeHandling.Set {
+		params.ManagedAuthUpdateRequest.Browser.ChallengeHandling = browserChallengeHandlingParam(in.ChallengeHandling.Value)
+		hasChanges = true
+	} else if in.CaptchaSolver.Set {
 		params.ManagedAuthUpdateRequest.Browser.CaptchaSolver = browserCaptchaSolverParam(in.CaptchaSolver.Value)
 		hasChanges = true
 	}
@@ -749,8 +757,24 @@ func (c AuthConnectionCmd) Get(ctx context.Context, in AuthConnectionGetInput) e
 	if auth.ErrorMessage != "" {
 		tableData = append(tableData, []string{"Error Message", auth.ErrorMessage})
 	}
+	if auth.ErrorDetail != "" {
+		tableData = append(tableData, []string{"Error Detail", auth.ErrorDetail})
+	}
+	if auth.Phase != "" {
+		tableData = append(tableData, []string{"Stopped In Phase", string(auth.Phase)})
+	}
+	if auth.PageURL != "" {
+		tableData = append(tableData, []string{"Stopped At Page", auth.PageURL})
+	}
 	if !auth.LastAuthAt.IsZero() {
 		tableData = append(tableData, []string{"Last Auth At", util.FormatLocal(auth.LastAuthAt)})
+	}
+	if check := auth.LastHealthCheck; check.ID != "" {
+		tableData = append(tableData,
+			[]string{"Last Health Check At", util.FormatLocal(check.At)},
+			[]string{"Last Health Check Result", util.OrDash(string(check.Result))},
+			[]string{"Status After Last Health Check", string(check.Status)},
+		)
 	}
 	if len(auth.AllowedDomains) > 0 {
 		tableData = append(tableData, []string{"Allowed Domains", strings.Join(auth.AllowedDomains, ", ")})
@@ -881,7 +905,7 @@ func (c AuthConnectionCmd) Login(ctx context.Context, in AuthConnectionLoginInpu
 	if err := validateJSONOutput(in.Output); err != nil {
 		return err
 	}
-	if err := validateStealthCaptchaFlags(in.Stealth, in.CaptchaSolver); err != nil {
+	if err := validateChallengeHandlingFlags(in.Stealth, in.ChallengeHandling, in.CaptchaSolver); err != nil {
 		return err
 	}
 
@@ -906,7 +930,9 @@ func (c AuthConnectionCmd) Login(ctx context.Context, in AuthConnectionLoginInpu
 	if in.Stealth.Set {
 		params.Browser.Stealth = kernel.Opt(in.Stealth.Value)
 	}
-	if in.CaptchaSolver.Set {
+	if in.ChallengeHandling.Set {
+		params.Browser.ChallengeHandling = browserChallengeHandlingParam(in.ChallengeHandling.Value)
+	} else if in.CaptchaSolver.Set {
 		params.Browser.CaptchaSolver = browserCaptchaSolverParam(in.CaptchaSolver.Value)
 	}
 
@@ -1171,11 +1197,17 @@ func (c AuthConnectionCmd) Timeline(ctx context.Context, in AuthConnectionTimeli
 		return nil
 	}
 
-	tableData := pterm.TableData{{"Timestamp", "Completed", "Type", "Status", "Step", "Browser Session", "Telemetry", "Details"}}
+	tableData := pterm.TableData{{"Timestamp", "Completed", "Type", "Status", "Result", "Step", "Browser Session", "Telemetry", "Details"}}
 	for _, e := range events {
 		details := e.ErrorMessage
+		if e.ErrorDetail != "" {
+			details = e.ErrorDetail
+		}
 		if details == "" {
 			details = e.WebsiteError
+		}
+		if details == "" {
+			details = e.ErrorCode
 		}
 		if details == "" && e.PreviousStatus != "" {
 			details = fmt.Sprintf("%s -> %s", e.PreviousStatus, e.Status)
@@ -1194,6 +1226,7 @@ func (c AuthConnectionCmd) Timeline(ctx context.Context, in AuthConnectionTimeli
 			util.FormatLocal(e.CompletedAt),
 			string(e.Type),
 			string(e.Status),
+			util.OrDash(string(e.Result)),
 			string(e.Step),
 			util.OrDash(e.BrowserSessionID),
 			telemetry,
@@ -1292,6 +1325,18 @@ func (c AuthConnectionCmd) Follow(ctx context.Context, in AuthConnectionFollowIn
 			if state.ErrorMessage != "" {
 				pterm.Error.Printf("  Error: %s\n", state.ErrorMessage)
 			}
+			if state.ErrorCode != "" {
+				pterm.Info.Printf("  Error code: %s\n", state.ErrorCode)
+			}
+			if state.ErrorDetail != "" {
+				pterm.Info.Printf("  Error detail: %s\n", state.ErrorDetail)
+			}
+			if state.Phase != "" {
+				pterm.Info.Printf("  Stopped in phase: %s\n", state.Phase)
+			}
+			if state.PageURL != "" {
+				pterm.Info.Printf("  Stopped at page: %s\n", state.PageURL)
+			}
 			if state.WebsiteError != "" {
 				pterm.Warning.Printf("  Website error: %s\n", state.WebsiteError)
 			}
@@ -1321,6 +1366,16 @@ var authConnectionsCmd = &cobra.Command{
 	Long:  "Commands for managing authentication connections that keep profiles logged into domains",
 }
 
+const authChallengeHandlingHelp = `Use at most one of --proxy-id, --proxy-name, and --proxy-mode. Enabling
+--challenge-handling does not select a proxy. Turning it off switches sessions
+using Kernel's default stealth proxy to direct egress. The deprecated --stealth
+flag does not replace an existing proxy and cannot be combined with
+--challenge-handling=false.`
+
+const authFailureDetailsHelp = `For failed attempts, the stopped page URL has no query string or fragment.
+For BAA and ZDR organizations, the URL shows only the host and the blocker detail
+is omitted.`
+
 var authConnectionsCreateCmd = &cobra.Command{
 	Use:   "create",
 	Short: "Create a managed auth connection",
@@ -1330,7 +1385,13 @@ already exists for that profile and domain, the API returns 409 Conflict.
 
 If a new profile would use the organization's own storage bucket, the API returns
 400 profile_storage_unavailable when that storage is paused, or 400 conflict when
-the storage configuration changed during creation. Retry the latter case.`,
+the storage configuration changed during creation. Retry the latter case.
+
+` + authChallengeHandlingHelp + `
+
+On create, stealth defaults to on unless you set --stealth or a challenge
+handling flag. If you omit all proxy flags, the connection uses Kernel's default
+stealth proxy when stealth is on and direct egress otherwise.`,
 	Args: cobra.NoArgs,
 	RunE: runAuthConnectionsCreate,
 }
@@ -1338,7 +1399,7 @@ the storage configuration changed during creation. Retry the latter case.`,
 var authConnectionsUpdateCmd = &cobra.Command{
 	Use:   "update <id>",
 	Short: "Update a managed auth connection",
-	Long:  "Update managed authentication settings like login URL, health checks, CAPTCHA human intervention, credential source, and proxy.",
+	Long:  "Update the saved managed authentication settings.\n\n" + authChallengeHandlingHelp,
 	Args:  cobra.ExactArgs(1),
 	RunE:  runAuthConnectionsUpdate,
 }
@@ -1346,8 +1407,14 @@ var authConnectionsUpdateCmd = &cobra.Command{
 var authConnectionsGetCmd = &cobra.Command{
 	Use:   "get <id>",
 	Short: "Get a managed auth by ID",
-	Args:  cobra.ExactArgs(1),
-	RunE:  runAuthConnectionsGet,
+	Long: `Show a managed auth connection, including its latest recorded health check if available.
+The health check result is separate from the connection status. Inconclusive
+checks and transient failures leave the status unchanged; terminal configuration
+failures set it to NEEDS_AUTH. Use --output=json for the full health check details.
+
+` + authFailureDetailsHelp,
+	Args: cobra.ExactArgs(1),
+	RunE: runAuthConnectionsGet,
 }
 
 var authConnectionsListCmd = &cobra.Command{
@@ -1367,7 +1434,7 @@ var authConnectionsDeleteCmd = &cobra.Command{
 var authConnectionsLoginCmd = &cobra.Command{
 	Use:   "login <id>",
 	Short: "Start a login flow",
-	Long:  "Start a login flow for the managed auth, returns a hosted URL for authentication",
+	Long:  "Start a login flow and get a hosted URL for authentication. Browser overrides apply only to this login.\n\n" + authChallengeHandlingHelp,
 	Args:  cobra.ExactArgs(1),
 	RunE:  runAuthConnectionsLogin,
 }
@@ -1411,7 +1478,7 @@ Examples:
 var authConnectionsFollowCmd = &cobra.Command{
 	Use:   "follow <id>",
 	Short: "Follow login flow events",
-	Long:  "Establish an SSE stream to receive real-time login flow state updates",
+	Long:  "Watch login state updates in real time. Failed or expired attempts can report an error code and message.\n\n" + authFailureDetailsHelp,
 	Args:  cobra.ExactArgs(1),
 	RunE:  runAuthConnectionsFollow,
 }
@@ -1419,9 +1486,15 @@ var authConnectionsFollowCmd = &cobra.Command{
 var authConnectionsTimelineCmd = &cobra.Command{
 	Use:   "timeline <id>",
 	Short: "List login, reauth, and health-check events",
-	Long:  "List the managed auth connection's history of login, reauth, and health-check events, most recent first.",
-	Args:  cobra.ExactArgs(1),
-	RunE:  runAuthConnectionsTimeline,
+	Long: `List the connection's login, reauth, and health-check history, most recent first.
+
+For health checks, Status is the connection state after the check, not the
+verifier's verdict. Read Result (SUCCEEDED, SIGNED_OUT, INCONCLUSIVE, or FAILED)
+for that outcome. Inconclusive checks and transient failures leave the prior
+status in place, even if it was AUTHENTICATED. Use --output=json for the full
+event details.`,
+	Args: cobra.ExactArgs(1),
+	RunE: runAuthConnectionsTimeline,
 }
 
 func init() {
@@ -1437,11 +1510,12 @@ func init() {
 	authConnectionsCreateCmd.Flags().Bool("credential-auto", false, "Lookup by domain from the specified provider (defaults to true when --credential-provider is set without --credential-path)")
 	authConnectionsCreateCmd.Flags().String("proxy-id", "", "Proxy ID to use for this connection's browser sessions (mutually exclusive with --proxy-name and --proxy-mode)")
 	authConnectionsCreateCmd.Flags().String("proxy-name", "", "Proxy name to use for this connection's browser sessions (mutually exclusive with --proxy-id and --proxy-mode)")
-	authConnectionsCreateCmd.Flags().String("proxy-mode", "", "Proxy egress mode instead of a selected proxy: 'direct' for no proxy, or 'default' for Kernel's default stealth proxy when CAPTCHA solving is enabled and direct egress otherwise")
+	authConnectionsCreateCmd.Flags().String("proxy-mode", "", proxyModeHelp)
 	authConnectionsCreateCmd.Flags().String("region", "", "Geographic region for browser sessions: 'us-east', 'us-west', 'eu-west', or 'ap-southeast'. Defaults to us-east")
 	authConnectionsCreateCmd.Flags().String("locale", "", "Browser locale for login, reauthentication, and health-check sessions (canonical BCP 47, e.g. sv-SE); omit to use the browser region's default")
-	authConnectionsCreateCmd.Flags().Bool("stealth", false, "Deprecated compatibility mode: enable CAPTCHA solving and Kernel's default stealth proxy together. If neither this nor --captcha-solver is set, the API keeps the legacy stealth default; prefer explicit --captcha-solver and --proxy-mode")
-	authConnectionsCreateCmd.Flags().Bool("captcha-solver", false, "Enable automatic CAPTCHA solving for login, reauthentication, and health-check sessions; does not change proxy egress")
+	authConnectionsCreateCmd.Flags().Bool("stealth", false, "Deprecated: enable challenge handling with Kernel's default stealth proxy if no proxy is set. Defaults to on if neither setting is given; prefer --challenge-handling and --proxy-mode")
+	authConnectionsCreateCmd.Flags().Bool("challenge-handling", false, "Automatically handle challenges such as CAPTCHAs in managed auth sessions. When set without --stealth, stealth no longer defaults to on")
+	authConnectionsCreateCmd.Flags().Bool("captcha-solver", false, captchaSolverAliasHelp)
 	authConnectionsCreateCmd.Flags().Bool("no-save-credentials", false, "Disable saving credentials after successful login")
 	authConnectionsCreateCmd.Flags().Int("health-check-interval", 0, "Interval in seconds between health checks. Defaults to 3600 or your plan minimum, whichever is larger. The maximum is 86400; the minimum depends on your plan (Enterprise 300, Startup 1200, Hobbyist 3600, Free 21600)")
 	authConnectionsCreateCmd.Flags().Bool("no-health-checks", false, "Disable periodic health checks (enabled by default)")
@@ -1469,12 +1543,13 @@ func init() {
 	authConnectionsUpdateCmd.Flags().Bool("credential-auto", false, "Lookup by domain from the specified provider")
 	authConnectionsUpdateCmd.Flags().String("proxy-id", "", "Proxy ID to use for future browser sessions (mutually exclusive with --proxy-name and --proxy-mode)")
 	authConnectionsUpdateCmd.Flags().String("proxy-name", "", "Proxy name to use for future browser sessions (mutually exclusive with --proxy-id and --proxy-mode)")
-	authConnectionsUpdateCmd.Flags().String("proxy-mode", "", "Proxy egress mode instead of a selected proxy: 'direct' for no proxy, or 'default' to drop a selected proxy and use Kernel's default stealth proxy when CAPTCHA solving is enabled and direct egress otherwise")
+	authConnectionsUpdateCmd.Flags().String("proxy-mode", "", proxyModeHelp+"; omit all proxy flags to keep the current selection")
 	authConnectionsUpdateCmd.Flags().String("region", "", "Geographic region for future browser sessions: 'us-east', 'us-west', 'eu-west', or 'ap-southeast'")
 	authConnectionsUpdateCmd.Flags().String("locale", "", "Set the browser locale for future login, reauthentication, and health-check sessions (canonical BCP 47, e.g. sv-SE); omit to leave it unchanged (mutually exclusive with --clear-locale)")
 	authConnectionsUpdateCmd.Flags().Bool("clear-locale", false, "Clear the browser locale override so future sessions use the browser region's default")
-	authConnectionsUpdateCmd.Flags().Bool("stealth", false, "Deprecated compatibility mode: enable CAPTCHA solving and Kernel's default stealth proxy together; omit to keep the current setting and prefer --captcha-solver with --proxy-mode")
-	authConnectionsUpdateCmd.Flags().Bool("captcha-solver", false, "Set automatic CAPTCHA solving for future sessions: enabling keeps direct egress direct; disabling a connection on default stealth egress moves it to direct; selected proxies are unchanged")
+	authConnectionsUpdateCmd.Flags().Bool("stealth", false, "Deprecated: enable challenge handling without changing the existing proxy; use --challenge-handling and --proxy-mode instead")
+	authConnectionsUpdateCmd.Flags().Bool("challenge-handling", false, "Set automatic challenge handling for future sessions; use --challenge-handling=false to disable, or omit to keep the current setting")
+	authConnectionsUpdateCmd.Flags().Bool("captcha-solver", false, captchaSolverAliasHelp)
 	authConnectionsUpdateCmd.Flags().Bool("save-credentials", false, "Enable saving credentials after successful login")
 	authConnectionsUpdateCmd.Flags().Bool("no-save-credentials", false, "Disable saving credentials after successful login")
 	authConnectionsUpdateCmd.Flags().Int("health-check-interval", 0, "Interval in seconds between health checks. The maximum is 86400; the minimum depends on your plan (Enterprise 300, Startup 1200, Hobbyist 3600, Free 21600)")
@@ -1509,10 +1584,11 @@ func init() {
 	addJSONOutputFlag(authConnectionsLoginCmd)
 	authConnectionsLoginCmd.Flags().String("proxy-id", "", "Proxy ID to use for this login (mutually exclusive with --proxy-name and --proxy-mode)")
 	authConnectionsLoginCmd.Flags().String("proxy-name", "", "Proxy name to use for this login (mutually exclusive with --proxy-id and --proxy-mode)")
-	authConnectionsLoginCmd.Flags().String("proxy-mode", "", "Proxy egress mode for this login instead of a selected proxy: 'direct' for no proxy, or 'default' for Kernel's default stealth proxy when CAPTCHA solving is enabled and direct egress otherwise")
+	authConnectionsLoginCmd.Flags().String("proxy-mode", "", proxyModeHelp+"; omit all proxy flags to inherit the connection's selection")
 	authConnectionsLoginCmd.Flags().String("region", "", "Geographic region override for this login: 'us-east', 'us-west', 'eu-west', or 'ap-southeast'")
-	authConnectionsLoginCmd.Flags().Bool("stealth", false, "Deprecated compatibility override: enable CAPTCHA solving and Kernel's default stealth proxy together; omit to inherit and prefer --captcha-solver with --proxy-mode")
-	authConnectionsLoginCmd.Flags().Bool("captcha-solver", false, "Override automatic CAPTCHA solving for this login; omit to inherit it. Enabling does not select a proxy; disabling inherited default stealth egress uses direct egress")
+	authConnectionsLoginCmd.Flags().Bool("stealth", false, "Deprecated: enable challenge handling for this login without replacing an existing proxy; use --challenge-handling and --proxy-mode instead")
+	authConnectionsLoginCmd.Flags().Bool("challenge-handling", false, "Override automatic challenge handling for this login only; omit to inherit the connection's setting")
+	authConnectionsLoginCmd.Flags().Bool("captcha-solver", false, captchaSolverAliasHelp)
 	authConnectionsLoginCmd.Flags().Bool("record-session", false, "Override whether this login's browser session is recorded; use --record-session=false to disable")
 	authConnectionsLoginCmd.Flags().String("skill-mode", "", "Whether this login reads and writes learned domain skills: 'enabled' (default) or 'disabled'. Automatic reauths inherit the selected mode until a later accepted login sets enabled or omits the flag")
 	authConnectionsLoginCmd.Flags().String("telemetry", "", "Telemetry override for this login only: --telemetry=all, --telemetry=off, or a comma-separated list of category overrides. Omit to inherit the connection's telemetry. "+telemetryCategoryFlagHelp)
@@ -1597,6 +1673,7 @@ func runAuthConnectionsCreate(cmd *cobra.Command, args []string) error {
 		Locale:              locale,
 		Stealth:             readBoolFlag(cmd.Flags(), "stealth"),
 		CaptchaSolver:       readBoolFlag(cmd.Flags(), "captcha-solver"),
+		ChallengeHandling:   readBoolFlag(cmd.Flags(), "challenge-handling"),
 		NoSaveCredentials:   noSaveCredentials,
 		HealthCheckInterval: healthCheckInterval,
 		NoHealthChecks:      noHealthChecks,
@@ -1695,6 +1772,7 @@ func runAuthConnectionsUpdate(cmd *cobra.Command, args []string) error {
 		ClearLocale:            clearLocale,
 		Stealth:                readBoolFlag(cmd.Flags(), "stealth"),
 		CaptchaSolver:          readBoolFlag(cmd.Flags(), "captcha-solver"),
+		ChallengeHandling:      readBoolFlag(cmd.Flags(), "challenge-handling"),
 		SaveCredentials:        saveCredentialsFlag,
 		HealthCheckInterval:    healthCheckInterval,
 		HealthCheckIntervalSet: cmd.Flags().Changed("health-check-interval"),
@@ -1766,6 +1844,7 @@ func runAuthConnectionsLogin(cmd *cobra.Command, args []string) error {
 		Region:              region,
 		Stealth:             readBoolFlag(cmd.Flags(), "stealth"),
 		CaptchaSolver:       readBoolFlag(cmd.Flags(), "captcha-solver"),
+		ChallengeHandling:   readBoolFlag(cmd.Flags(), "challenge-handling"),
 		RecordSession:       readBoolFlag(cmd.Flags(), "record-session"),
 		SkillMode:           skillMode,
 		Telemetry:           telemetry,

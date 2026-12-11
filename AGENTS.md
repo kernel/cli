@@ -1,5 +1,9 @@
 # Kernel CLI
 
+## SDK coverage updates
+
+After each Go SDK release, `.github/workflows/update-cli-coverage.yml` in [kernel/kernel-go-sdk](https://github.com/kernel/kernel-go-sdk) opens or updates the `cli-coverage-update` PR ("CLI: Update Go SDK to vX"). It bumps the Go SDK and adds commands and flags for SDK methods and parameters added since the version on `main`. Don't bump the SDK or add commands for a new SDK method in a separate PR; review that PR and push fixes to its branch as ordinary commits. The updater rebases the branch onto `main` and keeps human commits. If a human commit conflicts with `main`, the updater stops until someone rebases the branch by hand.
+
 ## Cursor Cloud specific instructions
 
 This is a Go CLI application (no long-running services). Development commands are in the `Makefile`:

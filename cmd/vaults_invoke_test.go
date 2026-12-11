@@ -97,7 +97,8 @@ func TestVaultInvokeArgumentsAndHelp(t *testing.T) {
 	assert.NotNil(t, cmd.Flags().Lookup("open"))
 	assert.NotNil(t, cmd.Flags().Lookup("params"))
 	assert.Contains(t, cmd.Long, "failed/unknown exit nonzero")
-	assert.Contains(t, cmd.Long, `{"type":"authorize"}`)
+	assert.Contains(t, cmd.Long, "authorize uses the existing purchase spec")
+	assert.Contains(t, cmd.Long, "only after explicit user approval")
 	assert.Contains(t, cmd.Long, "available_operations")
 }
 

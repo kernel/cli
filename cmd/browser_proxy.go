@@ -9,28 +9,57 @@ import (
 	"github.com/kernel/kernel-go-sdk/packages/param"
 )
 
-// proxyModes are the values accepted by --proxy-mode. direct forces egress
-// without a proxy. default uses Kernel's default stealth proxy when CAPTCHA
-// solving is enabled and direct egress otherwise.
+const proxyModeHelp = "Egress mode: direct (no proxy) or auto (Kernel's default stealth proxy when challenge handling is enabled; direct otherwise). The deprecated spelling 'default' is accepted, but automatic mode is shown as 'auto'"
+
 var proxyModes = []string{
 	string(kernel.BrowserProxyModeDirect),
+	string(kernel.BrowserProxyModeAuto),
 	string(kernel.BrowserProxyModeDefault),
 }
 
-// proxySelection holds the mutually exclusive proxy flags shared by the browser
-// and auth-connection commands. The API accepts exactly one of id, name, or
-// mode, so the CLI validates that before building the param.
+// proxySelection holds the mutually exclusive proxy flags shared by browser,
+// pool, and auth-connection commands. The API accepts exactly one of id, name,
+// or mode, so the CLI validates that before building the param.
 type proxySelection struct {
 	ID   string
 	Name string
 	Mode string
 }
 
-func validateStealthCaptchaFlags(stealth, captchaSolver BoolFlag) error {
-	if stealth.Set && stealth.Value && captchaSolver.Set && !captchaSolver.Value {
-		return fmt.Errorf("--stealth=true cannot be combined with --captcha-solver=false; use explicit --captcha-solver and --proxy-mode settings instead")
+func validateChallengeHandlingFlags(stealth, challengeHandling, captchaSolver BoolFlag) error {
+	if challengeHandling.Set && captchaSolver.Set && challengeHandling.Value != captchaSolver.Value {
+		return fmt.Errorf("--challenge-handling and its deprecated alias --captcha-solver cannot have different values")
+	}
+	if stealth.Set && stealth.Value {
+		if challengeHandling.Set && !challengeHandling.Value {
+			return fmt.Errorf("--stealth=true cannot be combined with --challenge-handling=false")
+		}
+		if captchaSolver.Set && !captchaSolver.Value {
+			return fmt.Errorf("--stealth=true cannot be combined with --captcha-solver=false; use --challenge-handling and --proxy-mode instead")
+		}
 	}
 	return nil
+}
+
+const captchaSolverAliasHelp = "Deprecated alias for --challenge-handling; do not set them to different values"
+
+func browserChallengeHandlingParam(enabled bool) kernel.BrowserChallengeHandlingParam {
+	if enabled {
+		return kernel.BrowserChallengeHandlingParam{Enabled: true}
+	}
+	// The SDK omits the zero-value object, but false is an explicit setting.
+	return param.Override[kernel.BrowserChallengeHandlingParam](json.RawMessage(`{"enabled":false}`))
+}
+
+// Prefer the current response field; older sessions may report only the alias.
+func reportedChallengeHandling(challenge kernel.BrowserChallengeHandling, captcha kernel.BrowserCaptchaSolver) (label string, enabled bool) {
+	if challenge.JSON.Enabled.Valid() {
+		return "Challenge Handling", challenge.Enabled
+	}
+	if captcha.JSON.Enabled.Valid() {
+		return "CAPTCHA Solver", captcha.Enabled
+	}
+	return "", false
 }
 
 // browserCaptchaSolverParam uses an explicit JSON override because the SDK's
@@ -74,7 +103,7 @@ func buildProxyConfigParam(sel proxySelection) (kernel.BrowserProxyConfigParam, 
 	case sel.Mode != "":
 		mode := strings.TrimSpace(strings.ToLower(sel.Mode))
 		switch kernel.BrowserProxyMode(mode) {
-		case kernel.BrowserProxyModeDirect, kernel.BrowserProxyModeDefault:
+		case kernel.BrowserProxyModeDirect, kernel.BrowserProxyModeAuto, kernel.BrowserProxyModeDefault:
 			p.Mode = kernel.BrowserProxyMode(mode)
 		default:
 			return p, fmt.Errorf("unknown proxy mode %q: must be one of %s", sel.Mode, strings.Join(proxyModes, ", "))
