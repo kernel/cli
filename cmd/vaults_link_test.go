@@ -233,8 +233,10 @@ func TestVaultAuthorizeBrowserTargetByProvider(t *testing.T) {
 		{"Shop Pay card without checkout", shopPayCardFixture, nil, `{"type":"authorize"}`, ""},
 		{"VGS card browser only", vgsRequestedCardFixture, []string{"--browser-id", "browser-1"}, `{"type":"authorize","browser_id":"browser-1"}`, ""},
 		{"VGS card missing browser", vgsRequestedCardFixture, nil, "", "VGS purchases require --browser-id on initial authorize (without --page-url)"},
-		{"VGS card pending re-check without browser", pendingVgsCard, nil, `{"type":"authorize"}`, ""},
+		{"VGS card pending stale claim requires browser", pendingVgsCard, nil, "", "VGS purchases require --browser-id on initial authorize (without --page-url)"},
+		{"VGS card pending stale claim with browser", pendingVgsCard, []string{"--browser-id", "browser-1"}, `{"type":"authorize","browser_id":"browser-1"}`, ""},
 		{"VGS card rejects page url", vgsRequestedCardFixture, []string{"--browser-id", "browser-1", "--page-url", "https://shop.example/checkout"}, "", "VGS purchases require --browser-id without --page-url"},
+		{"AgentCard card rejects browser target", strings.Replace(kernelCardFixture, `"provider":"kernel"`, `"provider":"agentcard"`, 2), []string{"--browser-id", "browser-1"}, "", "only apply to KERNEL cards or payment_request items, VGS cards, Link cards or payment_request items, and Shop Pay cards"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			posts := 0

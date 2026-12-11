@@ -619,7 +619,11 @@ kernel vaults items invoke checkout order-1 authorize --browser-id <returned-bro
 kernel vaults items get checkout order-1 --wait 60
 ```
 
-Only invoke `authorize` when advertised. Initial authorization for a Kernel or VGS card requires `--browser-id` (naming a browser with the vault attached) without `--page-url`; omit `--browser-id` when re-checking a `pending_authorization` card. Visa returns a `spend_approval` URL for the
+Only invoke `authorize` when advertised. Initial authorization for a Kernel card or
+`payment_request` requires `--browser-id` (naming a browser with the vault attached)
+without `--page-url`; omit `--browser-id` when re-checking an already-dispatched
+`pending_authorization` item. VGS cards always require `--browser-id` without `--page-url`
+whenever `authorize` is advertised. Visa returns a `spend_approval` URL for the
 cardholder to verify and approve; Mastercard may become ready without one. In
 `recovery_required`, invoke `restart_verification` **only if advertised**, with explicit
 user approval each time:
@@ -696,9 +700,11 @@ If checkout was submitted, reconcile and report the observed outcome first.
 
 Kernel request errors retain actionable API messages while scrubbing HTTP(S) URLs.
 After create transport/5xx failure, retry once with the identical key and spec, never a
-new key to recover a lost response. After authorize/report failures re-get and invoke
-once more only if freshly advertised. Authorize 409 requires state inspection, not input
-changes. For 429 wait for Retry-After before re-checking availability. No automatic retries.
+new key to recover a lost response. After authorize/report failures re-get and invoke once more only if freshly advertised.
+Authorize `409 browser_unavailable` and `404 browser_not_found` fail before any provider
+request — fix `--browser-id` to name an active attached browser and authorize again; other
+authorize 409 conflicts require state inspection, not input changes. For 429 wait for
+Retry-After before re-checking availability. No automatic retries.
 Never put PAN, CVC, expiry, or enrollment credentials in CLI arguments or logs.
 
 #### Link card checkout
@@ -843,9 +849,10 @@ Stale action URLs in recovery are not opened; a successful restart
 returns a fresh approval action.
 
 `authorize` invokes payment authorization without `--params` and returns the updated item,
-possibly with a required user action. For a Kernel or VGS card, `--browser-id` (without
-`--page-url`) is required on initial authorization; omit it when re-checking a
-`pending_authorization` card. For a Link or Shop Pay card at checkout, `--browser-id` and
+possibly with a required user action. For a Kernel card or `payment_request`, `--browser-id`
+(without `--page-url`) is required on initial authorization; omit it when re-checking an
+already-dispatched `pending_authorization` item. For a VGS card, `--browser-id` (without
+`--page-url`) is required whenever `authorize` is advertised. For a Link or Shop Pay card at checkout, `--browser-id` and
 `--page-url` (both or neither) add `browser_id` and `page_url`. `collect` is also parameterless and returns a credential
 collection URL. `restart_verification` is parameterless and sends `{"type":"restart_verification"}`.
 `--open` is supported for authorize, collect, prepare_checkout, 1pw_recover, and restart_verification.

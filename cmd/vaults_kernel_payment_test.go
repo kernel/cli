@@ -203,6 +203,23 @@ func TestKernelPendingAuthorizeHintOmitsBrowserID(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, human, "invoke: kernel vaults items invoke -- checkout order-1 authorize")
 	assert.NotContains(t, human, "--browser-id")
+
+	// Requested KERNEL payment_request includes --browser-id in the invoke hint,
+	// and a VGS card advertising authorize always includes --browser-id (even when pending).
+	for name, fixture := range map[string]string{
+		"kernel payment_request": kernelPaymentRequestFixture,
+		"vgs pending card":       strings.Replace(vgsRequestedCardFixture, `"status":"requested"`, `"status":"pending_authorization"`, 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := vaultTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, fixture)
+			})
+			_, out, err := executeVaultCommand(t, c, "vaults", "items", "get", "checkout", "order-1")
+			require.NoError(t, err)
+			assert.Contains(t, out, "invoke: kernel vaults items invoke --browser-id '<browser-session-id>' -- checkout order-1 authorize")
+		})
+	}
 }
 
 func TestKernelCardUpdateRejectedLocally(t *testing.T) {

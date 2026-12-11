@@ -17,7 +17,7 @@ func TestVaultPaymentHelpProviderBoundaries(t *testing.T) {
 		{
 			name: "vaults",
 			want: []string{
-				"attachment is required for authorizing a KERNEL or VGS card, authorizing a Link or Shop Pay card at a checkout, and for every fill, including VGS",
+				"attachment is required for authorizing a KERNEL card/payment_request or VGS card, authorizing a Link card/payment_request or Shop Pay card at a checkout, and for every fill, including VGS",
 				"ready Link, KERNEL, Shop Pay, and VGS cards use only advertised fill",
 				"VGS outbound proxy replaces",
 				"the CLI never receives the card",

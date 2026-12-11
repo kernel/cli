@@ -45,9 +45,8 @@ const vgsCardFlowHelp = `VGS card checkout (the item's available_operations desc
 4. create one card through cards create --provider vgs --spec-file. aliases are write-only,
    encrypted, never returned in the item, events, or logs, and must match on an identical retry.
 5. after explicit user approval, invoke authorize when advertised. --browser-id (without
-   --page-url) is required on initial authorize to specify the paying browser, which must have
-   the vault attached; omit it only when re-checking a pending_authorization card. KERNEL
-   sends the card's aliases through its VGS outbound proxy. the proxy resolves them and
+   --page-url) is required on authorize to specify the paying browser, which must have
+   the vault attached. KERNEL sends the card's aliases through its VGS outbound proxy. the proxy resolves them and
    replaces the revealed values with KERNEL vault aliases before the response reaches
    KERNEL, so KERNEL never receives the card number or security code.
    no hosted approval follows a successful reveal.

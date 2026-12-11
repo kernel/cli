@@ -97,8 +97,8 @@ vault names, item keys, and project ownership are immutable.
 2. inspect wallets payment-methods for providers that advertise it before creating a purchase.
    for Link, select a payment method id explicitly. VGS wallets have no payment methods.
 3. attach the vault with browsers create --vault <id-or-name>; attachment is required for
-   authorizing a KERNEL or VGS card, authorizing a Link or Shop Pay card at a checkout, and
-   for every fill, including VGS. the same applies to a Link payment_request. reach the final
+   authorizing a KERNEL card/payment_request or VGS card, authorizing a Link card/payment_request
+   or Shop Pay card at a checkout, and for every fill, including VGS. reach the final
    checkout page before checkout-bound Link or Shop Pay authorization.
 4. create a purchase with cards create (Link, AgentCard, KERNEL, Shop Pay, or VGS), or where
    enabled use payment-requests create for a Link or KERNEL purchase. pass --provider and --spec json.
@@ -466,7 +466,7 @@ JSON
 	invoke.Flags().String("spec-file", "", "operation parameters json file (use '-' for stdin; maximum 128 KiB)")
 	invoke.MarkFlagsMutuallyExclusive("params", "spec-file")
 	invoke.Flags().Bool("open", false, "open a returned https action url; cardholder links are human-only, agents must share privately")
-	invoke.Flags().String("browser-id", "", "browser session id, not a reusable name; required on initial authorize for KERNEL or VGS cards (without --page-url), paired with --page-url for Link or Shop Pay authorize, and used by passkey operations")
+	invoke.Flags().String("browser-id", "", "browser session id, not a reusable name; required on initial authorize for KERNEL cards/payment_request items and VGS cards (without --page-url), paired with --page-url for Link or Shop Pay authorize, and used by passkey operations")
 	invoke.Flags().String("page-url", "", "Link or Shop Pay authorize only: exact current top-level checkout url open in --browser-id")
 	invoke.Flags().String("field", "", "passkey field to arm, receive a registration, or disarm; arm/register require it when ambiguous, while disarm omits it to affect every field")
 	invoke.Flags().String("enrollment", "", "add_payment_method enrollment flow: hosted (default, cardholder link) or server (issuer backend ingest url)")

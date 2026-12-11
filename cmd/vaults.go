@@ -385,13 +385,13 @@ func (c VaultsCmd) Invoke(ctx context.Context, vault, key, operation string, par
 			return fmt.Errorf("Shop Pay confirm_transaction transaction_type must be PURCHASE, AUTHORIZATION, or CAPTURE; operation was not invoked")
 		}
 	}
-	linkPurchase := (item.Type == "card" || item.Type == "payment_request") && item.Spec.Provider == "link"
+	linkPurchase := isVaultPurchaseItem(item, "link")
 	if operation == "authorize" {
 		var authorize *kernel.AuthorizeVaultItemOperationRequestParam
 		if params != nil {
 			authorize = params.Authorize
 		}
-		if err := validateVaultAuthorizeTarget(item, linkPurchase, authorize); err != nil {
+		if err := validateVaultAuthorizeTarget(item, authorize); err != nil {
 			return err
 		}
 	}

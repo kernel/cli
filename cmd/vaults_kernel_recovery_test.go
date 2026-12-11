@@ -174,6 +174,23 @@ func TestKernelRateLimitAndAuthorizeConflictGuidance(t *testing.T) {
 	err := kernelVaultRequestError(&apiErr, "authorize")
 	assert.Contains(t, err.Error(), "no authorize inputs to fix")
 	assert.Contains(t, err.Error(), "card authorization outcome is unknown")
+
+	for _, tc := range []struct {
+		status int
+		code   string
+		msg    string
+	}{
+		{409, "browser_unavailable", "browser is not attached to this vault"},
+		{404, "browser_not_found", "browser not found"},
+	} {
+		var browserErr kernel.Error
+		require.NoError(t, json.Unmarshal([]byte(fmt.Sprintf(`{"code":%q,"message":%q}`, tc.code, tc.msg)), &browserErr))
+		browserErr.StatusCode = tc.status
+		got := kernelVaultRequestError(&browserErr, "authorize")
+		assert.Contains(t, got.Error(), "no payment request was made")
+		assert.Contains(t, got.Error(), "fix --browser-id")
+		assert.NotContains(t, got.Error(), "no authorize inputs to fix")
+	}
 }
 
 func TestKernelConfirmationMatchesApprovedPurchase(t *testing.T) {
