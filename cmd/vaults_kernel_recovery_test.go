@@ -82,6 +82,9 @@ func TestKernelOperationRecoveryRechecksAdvertisement(t *testing.T) {
 				}
 			})
 			args := []string{"vaults", "items", "invoke", "checkout", "order-1", operation, "-o", "json"}
+			if operation == "authorize" {
+				args = append(args, "--browser-id", "browser-1")
+			}
 			if operation == "confirm_transaction" {
 				args = append(args, "--params", confirmTransactionFixture)
 			}
@@ -161,7 +164,7 @@ func TestKernelRateLimitAndAuthorizeConflictGuidance(t *testing.T) {
 			w.WriteHeader(429)
 			_, _ = io.WriteString(w, `{"code":"rate_limited","message":"provider limit"}`)
 		})
-		_, _, err := executeVaultCommand(t, client, "vaults", "items", "invoke", "checkout", "order-1", "authorize")
+		_, _, err := executeVaultCommand(t, client, "vaults", "items", "invoke", "checkout", "order-1", "authorize", "--browser-id", "browser-1")
 		require.ErrorContains(t, err, "Retry-After ("+after+")")
 		assert.Contains(t, err.Error(), "only if freshly advertised")
 	}

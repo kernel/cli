@@ -208,6 +208,8 @@ func TestVaultLinkAuthorizeTransportErrorKeepsCause(t *testing.T) {
 
 func TestVaultAuthorizeBrowserTargetByProvider(t *testing.T) {
 	t.Setenv("KERNEL_PROJECT", "")
+	pendingKernelCard := strings.Replace(kernelCardFixture, `"status":"requested"`, `"status":"pending_authorization"`, 1)
+	pendingVgsCard := strings.Replace(vgsRequestedCardFixture, `"status":"requested"`, `"status":"pending_authorization"`, 1)
 	for _, tc := range []struct {
 		name    string
 		fixture string
@@ -216,13 +218,20 @@ func TestVaultAuthorizeBrowserTargetByProvider(t *testing.T) {
 		wantErr string
 	}{
 		{"KERNEL card browser only", kernelCardFixture, []string{"--browser-id", "browser-1"}, `{"type":"authorize","browser_id":"browser-1"}`, ""},
-		{"KERNEL card rejects page url", kernelCardFixture, []string{"--browser-id", "browser-1", "--page-url", "https://shop.example/checkout"}, "", "KERNEL cards take --browser-id without --page-url"},
+		{"KERNEL card missing browser", kernelCardFixture, nil, "", "KERNEL cards require --browser-id on initial authorize (without --page-url)"},
+		{"KERNEL card pending re-check without browser", pendingKernelCard, nil, `{"type":"authorize"}`, ""},
+		{"KERNEL card rejects page url", kernelCardFixture, []string{"--browser-id", "browser-1", "--page-url", "https://shop.example/checkout"}, "", "KERNEL cards require --browser-id without --page-url"},
 		{"KERNEL payment_request rejects browser", kernelPaymentRequestFixture, []string{"--browser-id", "browser-1"}, "", "only apply to KERNEL cards"},
+		{"KERNEL payment_request without browser", kernelPaymentRequestFixture, nil, `{"type":"authorize"}`, ""},
 		{"Link card requires page url", requestedCardFixture, []string{"--browser-id", "browser-1"}, "", "take --browser-id and --page-url together"},
+		{"Link card without checkout", requestedCardFixture, nil, `{"type":"authorize"}`, ""},
 		{"Link payment_request requires page url", linkPaymentRequestFixture, []string{"--browser-id", "browser-1"}, "", "take --browser-id and --page-url together"},
 		{"Shop Pay card requires page url", shopPayCardFixture, []string{"--browser-id", "browser-1"}, "", "take --browser-id and --page-url together"},
+		{"Shop Pay card without checkout", shopPayCardFixture, nil, `{"type":"authorize"}`, ""},
 		{"VGS card browser only", vgsRequestedCardFixture, []string{"--browser-id", "browser-1"}, `{"type":"authorize","browser_id":"browser-1"}`, ""},
-		{"VGS card rejects page url", vgsRequestedCardFixture, []string{"--browser-id", "browser-1", "--page-url", "https://shop.example/checkout"}, "", "VGS cards take --browser-id without --page-url"},
+		{"VGS card missing browser", vgsRequestedCardFixture, nil, "", "VGS cards require --browser-id on initial authorize (without --page-url)"},
+		{"VGS card pending re-check without browser", pendingVgsCard, nil, `{"type":"authorize"}`, ""},
+		{"VGS card rejects page url", vgsRequestedCardFixture, []string{"--browser-id", "browser-1", "--page-url", "https://shop.example/checkout"}, "", "VGS cards require --browser-id without --page-url"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			posts := 0
@@ -260,7 +269,7 @@ func TestVaultCheckoutInputsRequireLinkCard(t *testing.T) {
 		_, _ = io.WriteString(w, readyKernelCard)
 	})
 	_, _, err := executeVaultCommand(t, client, "vaults", "items", "invoke", "checkout", "order-1", "authorize", "--browser-id", "browser-1", "--page-url", "https://shop.example/checkout")
-	require.ErrorContains(t, err, "KERNEL cards take --browser-id without --page-url")
+	require.ErrorContains(t, err, "KERNEL cards require --browser-id without --page-url")
 	_, _, err = executeVaultCommand(t, client, "vaults", "items", "invoke", "checkout", "order-1", "fill", "--params", linkPayTokenFillParams)
 	require.ErrorContains(t, err, "only a Link card's fill may omit them")
 	assert.Equal(t, 2, calls)

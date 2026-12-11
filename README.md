@@ -466,7 +466,7 @@ cannot switch projects.
 | `kernel vaults cards update <vault> <key> --provider link\|agentcard --spec '<json>'` | Update a card spec before it is authorized at a checkout; pending issuance preserves omitted optional fields, and the API enforces state/provider constraints |
 | `kernel vaults items list <vault>` | List item keys, types, providers, status, and required actions |
 | `kernel vaults items get <vault> <key>` | Inspect state/actions/returned AgentCard aliases and copyable operation commands; `--wait 0..60`, `--expand payment_methods`, `--open` |
-| `kernel vaults items invoke <vault> <key> <operation>` | GET the item, then POST an advertised operation; `authorize --browser-id <id> --page-url <url>` authorizes a Link card at checkout; `authorize --open` opens a returned HTTPS action; `prepare_checkout --params '<json>'` prepares an unused AgentCard card for Square Pay; `fill --params '<json>'` fills checkout or login fields; `collect --open` opens a credential item's hosted form |
+| `kernel vaults items invoke <vault> <key> <operation>` | GET the item, then POST an advertised operation; `authorize --browser-id <id>` authorizes a Kernel or VGS card; `authorize --browser-id <id> --page-url <url>` authorizes a Link or Shop Pay card at checkout; `authorize --open` opens a returned HTTPS action; `prepare_checkout --params '<json>'` prepares an unused AgentCard card for Square Pay; `fill --params '<json>'` fills checkout or login fields; `collect --open` opens a credential item's hosted form |
 | `kernel vaults items webmcp invoke <vault> <key>` | Invoke a live WebMCP tool with item fields bound to null input slots; `--browser-id`, `--tool-ref`, `--page-url`, `--input`/`--input-file`, repeatable `--bind <field>=<json-pointer>`, `--timeout-sec 1..120`. Same as `items invoke <vault> <key> webmcp_invoke --params '<json>'` |
 | `kernel vaults items events <vault> <key>` | Read ordered audit events; `--after <event-id>`, `--wait 0..60` |
 | `kernel vaults items delete <vault> <key>` | Invalidate an item; `--yes` skips confirmation |
@@ -608,17 +608,18 @@ reconcile unresolved child cards first. This wallet uses its enrolled card, not 
 `payment_method_id` in the card spec.
 
 ```bash
+kernel browsers create --vault checkout
 kernel vaults cards create checkout order-1 --provider kernel --spec '{
   "wallet":"cardholder", "amount":1200, "currency":"USD",
   "merchant_name":"Example Shop", "merchant_url":"https://shop.example/checkout",
   "merchant_country":"US"
 }'
 kernel vaults items get checkout order-1
-kernel vaults items invoke checkout order-1 authorize --open
+kernel vaults items invoke checkout order-1 authorize --browser-id <returned-browser-session-id> --open
 kernel vaults items get checkout order-1 --wait 60
 ```
 
-Only invoke `authorize` when advertised. Visa returns a `spend_approval` URL for the
+Only invoke `authorize` when advertised. Initial authorization for a Kernel or VGS card requires `--browser-id` (naming a browser with the vault attached) without `--page-url`; omit `--browser-id` when re-checking a `pending_authorization` card. Visa returns a `spend_approval` URL for the
 cardholder to verify and approve; Mastercard may become ready without one. In
 `recovery_required`, invoke `restart_verification` **only if advertised**, with explicit
 user approval each time:
@@ -642,10 +643,9 @@ than `0000`) are accepted; omit rather than invent them. Kernel cards cannot be 
 with user confirmation, delete only if permitted and create a new item under a new key;
 reconcile unresolved outcomes first.
 
-When ready, create a browser with the vault attached, navigate to checkout, then fill:
+When ready, navigate to checkout in that browser (or another browser with the vault attached), then fill:
 
 ```bash
-kernel browsers create --vault checkout
 kernel vaults items invoke checkout order-1 fill --params '{
   "browser_id":"<returned-browser-session-id>",
   "page_url":"https://shop.example/checkout",
@@ -842,8 +842,10 @@ Do not delete or replace unresolved items.
 Stale action URLs in recovery are not opened; a successful restart
 returns a fresh approval action.
 
-`authorize` sends `{"type":"authorize"}` without `--params` and returns the updated item,
-possibly with a required user action. For a Link card at checkout, `--browser-id` and
+`authorize` invokes payment authorization without `--params` and returns the updated item,
+possibly with a required user action. For a Kernel or VGS card, `--browser-id` (without
+`--page-url`) is required on initial authorization; omit it when re-checking a
+`pending_authorization` card. For a Link or Shop Pay card at checkout, `--browser-id` and
 `--page-url` (both or neither) add `browser_id` and `page_url`. `collect` is also parameterless and returns a credential
 collection URL. `restart_verification` is parameterless and sends `{"type":"restart_verification"}`.
 `--open` is supported for authorize, collect, prepare_checkout, 1pw_recover, and restart_verification.

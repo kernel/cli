@@ -386,8 +386,12 @@ func (c VaultsCmd) Invoke(ctx context.Context, vault, key, operation string, par
 		}
 	}
 	linkPurchase := (item.Type == "card" || item.Type == "payment_request") && item.Spec.Provider == "link"
-	if params != nil && params.Authorize != nil {
-		if err := validateVaultAuthorizeTarget(item, linkPurchase, params.Authorize); err != nil {
+	if operation == "authorize" {
+		var authorize *kernel.AuthorizeVaultItemOperationRequestParam
+		if params != nil {
+			authorize = params.Authorize
+		}
+		if err := validateVaultAuthorizeTarget(item, linkPurchase, authorize); err != nil {
 			return err
 		}
 	}

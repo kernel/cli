@@ -103,13 +103,25 @@ func parseVaultAuthorizeCheckout(cmd *cobra.Command, operation string) (*kernel.
 	return request, nil
 }
 
-// validateVaultAuthorizeTarget checks whether the item takes a browser alone
-// (Kernel or VGS card) or a browser and page together (Link or Shop Pay).
+// validateVaultAuthorizeTarget checks authorize flags against the item:
+// Kernel and VGS cards require --browser-id (without --page-url) on initial
+// authorization, while Link cards/payment_request items and Shop Pay cards
+// take --browser-id and --page-url together (or omit both). Once authorization
+// is pending, re-checking without --browser-id is allowed.
 func validateVaultAuthorizeTarget(item *kernel.VaultItemUnion, linkPurchase bool, authorize *kernel.AuthorizeVaultItemOperationRequestParam) error {
 	if item.Type == "card" && (item.Spec.Provider == "kernel" || item.Spec.Provider == "vgs") {
-		if authorize.PageURL.Valid() {
-			return fmt.Errorf("%s cards take --browser-id without --page-url; authorize was not invoked", strings.ToUpper(item.Spec.Provider))
+		if authorize == nil {
+			if item.State.Status == "requested" {
+				return fmt.Errorf("%s cards require --browser-id on initial authorize (without --page-url); authorize was not invoked", strings.ToUpper(item.Spec.Provider))
+			}
+			return nil
 		}
+		if authorize.PageURL.Valid() {
+			return fmt.Errorf("%s cards require --browser-id without --page-url; authorize was not invoked", strings.ToUpper(item.Spec.Provider))
+		}
+		return nil
+	}
+	if authorize == nil {
 		return nil
 	}
 	if linkPurchase || (item.Type == "card" && item.Spec.Provider == "shop_pay") {
