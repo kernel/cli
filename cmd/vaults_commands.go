@@ -226,9 +226,9 @@ each vault has its own key; it is created on first request and may be cached.`,
 collect returns a time-scoped url for the full credential form without clearing values.
 authorize uses the existing purchase spec. invoke it only after explicit user approval
 and when the item advertises it. it does not take card-form fields or selectors.
-for a KERNEL or VGS card, --browser-id (without --page-url) is required on initial
+for a KERNEL card/payment_request or VGS card, --browser-id (without --page-url) is required on initial
 authorization to name the browser that will pay; omit --browser-id when re-checking an
-already-dispatched pending_authorization card. that browser must already have the vault
+already-dispatched pending_authorization item. that browser must already have the vault
 attached. KERNEL tries to set up the card vault's proxy as soon as the card is ready if
 the cardholder enters a fresh CVC on a KERNEL card's encrypting form or the VGS card's
 browser egress chains through its proxy. when possible, authorize and check with 'kernel

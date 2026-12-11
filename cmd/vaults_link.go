@@ -104,20 +104,23 @@ func parseVaultAuthorizeCheckout(cmd *cobra.Command, operation string) (*kernel.
 }
 
 // validateVaultAuthorizeTarget checks authorize flags against the item:
-// Kernel and VGS cards require --browser-id (without --page-url) on initial
-// authorization, while Link cards/payment_request items and Shop Pay cards
-// take --browser-id and --page-url together (or omit both). Once authorization
-// is pending, re-checking without --browser-id is allowed.
+// Kernel cards/payment_request items and VGS cards require --browser-id
+// (without --page-url) on initial authorization, while Link
+// cards/payment_request items and Shop Pay cards take --browser-id and
+// --page-url together (or omit both). Once authorization is pending,
+// re-checking without --browser-id is allowed.
 func validateVaultAuthorizeTarget(item *kernel.VaultItemUnion, linkPurchase bool, authorize *kernel.AuthorizeVaultItemOperationRequestParam) error {
-	if item.Type == "card" && (item.Spec.Provider == "kernel" || item.Spec.Provider == "vgs") {
+	isKernelPurchase := (item.Type == "card" || item.Type == "payment_request") && item.Spec.Provider == "kernel"
+	isVGSCard := item.Type == "card" && item.Spec.Provider == "vgs"
+	if isKernelPurchase || isVGSCard {
 		if authorize == nil {
 			if item.State.Status == "requested" {
-				return fmt.Errorf("%s cards require --browser-id on initial authorize (without --page-url); authorize was not invoked", strings.ToUpper(item.Spec.Provider))
+				return fmt.Errorf("%s purchases require --browser-id on initial authorize (without --page-url); authorize was not invoked", strings.ToUpper(item.Spec.Provider))
 			}
 			return nil
 		}
 		if authorize.PageURL.Valid() {
-			return fmt.Errorf("%s cards require --browser-id without --page-url; authorize was not invoked", strings.ToUpper(item.Spec.Provider))
+			return fmt.Errorf("%s purchases require --browser-id without --page-url; authorize was not invoked", strings.ToUpper(item.Spec.Provider))
 		}
 		return nil
 	}
@@ -130,7 +133,7 @@ func validateVaultAuthorizeTarget(item *kernel.VaultItemUnion, linkPurchase bool
 		}
 		return nil
 	}
-	return fmt.Errorf("--browser-id and --page-url only apply to KERNEL cards, VGS cards, Link cards or payment_request items, and Shop Pay cards; authorize was not invoked")
+	return fmt.Errorf("--browser-id and --page-url only apply to KERNEL cards or payment_request items, VGS cards, Link cards or payment_request items, and Shop Pay cards; authorize was not invoked")
 }
 
 // linkAuthorizeError keeps the API's error code and message and adds the recovery step.

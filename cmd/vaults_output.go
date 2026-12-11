@@ -380,7 +380,7 @@ func printVaultOperationHints(item *kernel.VaultItemUnion, vault, key, project s
 		if op.Type == "authorize" && item.State.Status == "requested" {
 			if (item.Type == "card" || item.Type == "payment_request") && item.Spec.Provider == "link" {
 				command += " --browser-id '<browser-session-id>' --page-url '<checkout-page-url>'"
-			} else if item.Type == "card" && (item.Spec.Provider == "kernel" || item.Spec.Provider == "vgs") {
+			} else if ((item.Type == "card" || item.Type == "payment_request") && item.Spec.Provider == "kernel") || (item.Type == "card" && item.Spec.Provider == "vgs") {
 				command += " --browser-id '<browser-session-id>'"
 			}
 		}
