@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 
 	"github.com/kernel/cli/pkg/auth"
@@ -17,13 +18,18 @@ import (
 var loginCmd = &cobra.Command{
 	Use:   "login",
 	Short: "Authenticate with Kernel using OAuth",
-	Long: `Authenticate with Kernel using your browser. This will open your default browser 
-to complete the OAuth authentication flow and securely store your credentials.`,
+	Long: `Authenticate with Kernel from any terminal. The command prints a one-time code
+and a URL, opens the URL in your default browser when it can, and waits while
+you sign in and approve the login there. Your credentials are stored securely.
+
+On a remote or headless machine, or with --no-browser, open the URL on any
+device to complete the login.`,
 	RunE: runLogin,
 }
 
 func init() {
 	loginCmd.Flags().Bool("force", false, "Force re-authentication even if already logged in")
+	loginCmd.Flags().Bool("no-browser", false, "Print the login URL without opening a browser")
 	rootCmd.AddCommand(loginCmd)
 }
 
@@ -40,24 +46,72 @@ func runLogin(cmd *cobra.Command, args []string) error {
 	}
 
 	pterm.Info.Println("Starting Kernel authentication...")
-	pterm.Info.Println("This will open your browser to complete the OAuth flow")
 
 	// Create cancellable context for graceful shutdown
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
-	// Create OAuth configuration
-	oauthConfig, err := auth.NewOAuthConfig()
-	if err != nil {
-		return fmt.Errorf("failed to create OAuth configuration: %w", err)
+	opts := loginFlowOptions(cmd)
+	// The auth URL is shown only once it is known to hold no credentials.
+	if err := auth.ValidateAuthBaseURL(opts.AuthBaseURL, opts.AllowLoopbackHTTP); err != nil {
+		return fmt.Errorf("authentication failed: %w", err)
 	}
 	pterm.Info.Printf("API URL: %s\n", util.GetBaseURL())
-	pterm.Info.Printf("Auth URL: %s\n", oauthConfig.AuthBaseURL)
+	pterm.Info.Printf("Auth URL: %s\n", opts.AuthBaseURL)
 
-	pterm.Debug.Printf("Starting local callback server on %s\n", oauthConfig.Config.RedirectURL)
+	return deviceLogin(ctx, opts, startLoginSpinner, auth.StartDeviceFlow, auth.SaveTokens)
+}
 
+func loginFlowOptions(cmd *cobra.Command) auth.DeviceFlowOptions {
+	noBrowser, _ := cmd.Flags().GetBool("no-browser")
+	// Plain HTTP is only for an authorization server running on this machine.
+	allowLoopbackHTTP, _ := strconv.ParseBool(os.Getenv("KERNEL_AUTH_ALLOW_LOOPBACK_HTTP"))
+	return auth.DeviceFlowOptions{
+		AuthBaseURL:       auth.CurrentAuthBaseURL(),
+		ClientID:          auth.CurrentOAuthClientID(),
+		NoBrowser:         noBrowser,
+		AllowLoopbackHTTP: allowLoopbackHTTP,
+	}
+}
+
+// deviceLogin runs the device flow and saves the credentials it returns. The
+// spinner starts only when the flow begins waiting, after the code and URLs
+// are printed.
+func deviceLogin(
+	ctx context.Context,
+	opts auth.DeviceFlowOptions,
+	startSpinner func() spinnerStopper,
+	startFlow func(context.Context, auth.DeviceFlowOptions) (*auth.TokenStorage, error),
+	saveTokens func(*auth.TokenStorage) error,
+) error {
+	spinner := &waitingSpinner{start: startSpinner}
+	opts.OnWaiting = spinner.Start
+	return completeLogin(ctx, spinner, func(ctx context.Context) (*auth.TokenStorage, error) {
+		return startFlow(ctx, opts)
+	}, saveTokens)
+}
+
+// waitingSpinner is a spinner that may never start: a login can fail before
+// there is anything to wait for.
+type waitingSpinner struct {
+	start   func() spinnerStopper
+	running spinnerStopper
+}
+
+func (s *waitingSpinner) Start() {
+	s.running = s.start()
+}
+
+func (s *waitingSpinner) Stop() error {
+	if s.running == nil {
+		return nil
+	}
+	return s.running.Stop()
+}
+
+func startLoginSpinner() spinnerStopper {
 	spinner, _ := newLoginSpinner().Start("Waiting for authentication...")
-	return completeLogin(ctx, spinner, oauthConfig.StartOAuthFlow, auth.SaveTokens)
+	return spinner
 }
 
 func newLoginSpinner() *pterm.SpinnerPrinter {

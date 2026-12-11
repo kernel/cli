@@ -2,64 +2,78 @@ package auth
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/kernel/cli/pkg/interactive"
 	"github.com/pkg/browser"
 	"github.com/pterm/pterm"
 	"golang.org/x/oauth2"
 )
 
 const (
-	// MCP Server OAuth endpoints (which proxy to Clerk)
+	// DefaultAuthBaseURL is Kernel's authorization server.
 	DefaultAuthBaseURL = "https://auth.onkernel.com"
 
 	// OAuth client configuration
 	DefaultClientID = "hmFrJn9hKDV2N02M"
-	RedirectURI     = "http://localhost"
 
 	// tokenExchangeTimeout bounds the token/refresh HTTP calls so a stalled auth
 	// server surfaces as an error instead of hanging the CLI indefinitely.
 	tokenExchangeTimeout = 30 * time.Second
+
+	deviceCodeGrantType = "urn:ietf:params:oauth:grant-type:device_code"
+
+	// defaultPollInterval is how long to wait between token polls when the
+	// authorization server names no interval (RFC 8628 section 3.2).
+	defaultPollInterval = 5 * time.Second
+	// slowDownIncrement is added to the poll interval, for the rest of the
+	// login, each time the server answers slow_down (RFC 8628 section 3.5).
+	slowDownIncrement = 5 * time.Second
+	// A poll that reaches no authorization server decision waits this much
+	// longer than the interval, doubling up to the maximum on each repeat.
+	pollBackoffSeed = 5 * time.Second
+	pollBackoffMax  = 30 * time.Second
+
+	// browserLaunchWait is how long a login waits for the command that opens
+	// the browser before it starts polling regardless.
+	browserLaunchWait = time.Second
+
+	// maxOAuthResponseBytes caps how much of a device flow response is read.
+	maxOAuthResponseBytes = 1 << 20
 )
 
-// OAuthConfig represents the OAuth2 configuration
-type OAuthConfig struct {
-	Config        *oauth2.Config
-	Verifier      string
-	State         string
-	AuthBaseURL   string
-	OAuthClientID string
-}
+var (
+	// ErrAuthorizationDenied indicates that consent was declined, without issuing new credentials.
+	ErrAuthorizationDenied = errors.New("authorization denied; no new credentials were saved")
+
+	// ErrDeviceCodeExpired indicates that the login code ran out before it
+	// was approved. The login is not restarted automatically.
+	ErrDeviceCodeExpired = errors.New("the login code expired before it was approved; run 'kernel login' again")
+
+	// errTransientPoll marks a token poll that reached no authorization
+	// server decision: a transport error, a timeout, or a 5xx response that
+	// is not an OAuth error.
+	errTransientPoll = errors.New("authorization server unavailable")
+)
 
 // TokenResponse represents the OAuth token response
 type TokenResponse struct {
-	AccessToken  string `json:"access_token"`
-	RefreshToken string `json:"refresh_token"`
-	ExpiresIn    int    `json:"expires_in"`
-	TokenType    string `json:"token_type"`
-	OrgID        string `json:"org_id"`
-	AccessScope  string `json:"access_scope"`
-	ProjectID    string `json:"project_id"`
-}
-
-// AuthResult represents the result data passed through the callback channel
-type AuthResult struct {
-	Code        string `json:"code"`
-	OrgID       string `json:"org_id,omitempty"`
-	AccessScope string `json:"access_scope,omitempty"`
-	ProjectID   string `json:"project_id,omitempty"`
+	AccessToken  string   `json:"access_token"`
+	RefreshToken string   `json:"refresh_token"`
+	ExpiresIn    int      `json:"expires_in"`
+	TokenType    string   `json:"token_type"`
+	OrgID        string   `json:"org_id"`
+	AccessScope  string   `json:"access_scope"`
+	ProjectID    string   `json:"project_id"`
+	Projects     []string `json:"projects"` // projects a native grant is limited to
 }
 
 // CurrentAuthBaseURL returns the OAuth server base URL for new login flows.
@@ -86,10 +100,6 @@ func normalizeAuthBaseURL(raw string) string {
 	return DefaultAuthBaseURL
 }
 
-func authorizeURL(authBaseURL string) string {
-	return strings.TrimRight(authBaseURL, "/") + "/authorize"
-}
-
 func tokenURL(authBaseURL string) string {
 	return strings.TrimRight(authBaseURL, "/") + "/token"
 }
@@ -108,186 +118,508 @@ func tokenOAuthClientID(tokens *TokenStorage) string {
 	return DefaultClientID
 }
 
-// NewOAuthConfig creates a new OAuth configuration with PKCE
-func NewOAuthConfig() (*OAuthConfig, error) {
-	// Generate PKCE code verifier and challenge
-	verifier, err := generateCodeVerifier()
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate code verifier: %w", err)
-	}
+// DeviceFlowOptions configures StartDeviceFlow.
+type DeviceFlowOptions struct {
+	// AuthBaseURL is the authorization server, CurrentAuthBaseURL when
+	// empty. It must be an https URL without credentials, query or fragment.
+	AuthBaseURL string
+	// ClientID is the OAuth client to log in as, CurrentOAuthClientID when
+	// empty.
+	ClientID string
+	// NoBrowser prints the verification URL without opening a browser.
+	NoBrowser bool
+	// AllowLoopbackHTTP also accepts an http AuthBaseURL on localhost,
+	// 127.0.0.1 or [::1], for an authorization server running locally.
+	AllowLoopbackHTTP bool
+	// OnWaiting is called once the code and URLs are printed, before the
+	// first token poll.
+	OnWaiting func()
+}
 
-	// Generate random CSRF token for state protection
-	csrfToken, err := generateRandomString(32)
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate CSRF token: %w", err)
-	}
+// deviceFlow is one device authorization grant login (RFC 8628). Its
+// function fields are what a test replaces.
+type deviceFlow struct {
+	authBaseURL       string
+	clientID          string
+	noBrowser         bool
+	allowLoopbackHTTP bool
+	onWaiting         func()
 
-	// Create state as base64-encoded JSON containing the CSRF token
-	stateData := map[string]string{
-		"csrf": csrfToken,
-	}
-	stateJSON, err := json.Marshal(stateData)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal state data: %w", err)
-	}
-	state := base64.StdEncoding.EncodeToString(stateJSON)
+	// newClient builds the HTTP client for the validated authorization
+	// server; client is the one run built.
+	newClient func(issuer *url.URL) *http.Client
+	client    *http.Client
+	// pollTimeout bounds one token poll.
+	pollTimeout time.Duration
+	// browserWait is how long the login waits to learn whether the browser
+	// could be started.
+	browserWait time.Duration
+	now         func() time.Time
+	sleep       func(context.Context, time.Duration) error
+	openURL     func(string) error
+	interactive func() bool
+	getenv      func(string) string
+}
 
-	// Try to find an available port from our allowed range
-	// Note: We'll get the actual port later when starting the server to avoid race conditions
-	redirectURI := fmt.Sprintf("%s:0/callback", RedirectURI)
+// deviceAuthorization is the device authorization response (RFC 8628
+// section 3.2).
+type deviceAuthorization struct {
+	DeviceCode              string `json:"device_code"`
+	UserCode                string `json:"user_code"`
+	VerificationURI         string `json:"verification_uri"`
+	VerificationURIComplete string `json:"verification_uri_complete"`
+	ExpiresIn               int    `json:"expires_in"`
+	Interval                int    `json:"interval"`
+}
+
+// oauthError is an OAuth error response (RFC 6749 section 5.2).
+type oauthError struct {
+	Code        string `json:"error"`
+	Description string `json:"error_description"`
+}
+
+func (e *oauthError) Error() string {
+	// The description is printed to a terminal, so only the printable ASCII
+	// RFC 6749 allows it is kept.
+	description := strings.Map(func(r rune) rune {
+		if r < ' ' || r > '~' {
+			return -1
+		}
+		return r
+	}, e.Description)
+	if description == "" {
+		return e.Code
+	}
+	return e.Code + ": " + description
+}
+
+// StartDeviceFlow logs in with the OAuth 2.0 device authorization grant
+// (RFC 8628): it prints a code and a verification URL, opens the URL in a
+// browser when one is likely to be available, and polls the token endpoint
+// until the login is approved, denied or expired.
+func StartDeviceFlow(ctx context.Context, opts DeviceFlowOptions) (*TokenStorage, error) {
+	return newDeviceFlow(opts).run(ctx)
+}
+
+func newDeviceFlow(opts DeviceFlowOptions) *deviceFlow {
 	authBaseURL := CurrentAuthBaseURL()
-	clientID := CurrentOAuthClientID()
+	if strings.TrimSpace(opts.AuthBaseURL) != "" {
+		authBaseURL = normalizeAuthBaseURL(opts.AuthBaseURL)
+	}
+	clientID := opts.ClientID
+	if clientID == "" {
+		clientID = CurrentOAuthClientID()
+	}
+	return &deviceFlow{
+		authBaseURL:       authBaseURL,
+		clientID:          clientID,
+		noBrowser:         opts.NoBrowser,
+		allowLoopbackHTTP: opts.AllowLoopbackHTTP,
+		onWaiting:         opts.OnWaiting,
+		newClient:         newDeviceHTTPClient,
+		pollTimeout:       tokenExchangeTimeout,
+		browserWait:       browserLaunchWait,
+		now:               time.Now,
+		sleep:             sleepContext,
+		openURL:           browser.OpenURL,
+		interactive:       interactive.IsInteractive,
+		getenv:            os.Getenv,
+	}
+}
 
-	config := &oauth2.Config{
-		ClientID:    clientID,
-		RedirectURL: redirectURI,
-		Endpoint: oauth2.Endpoint{
-			AuthURL:   authorizeURL(authBaseURL),
-			TokenURL:  tokenURL(authBaseURL),
-			AuthStyle: oauth2.AuthStyleInParams,
+// newDeviceHTTPClient returns a client that never follows redirects, so a
+// 307 or 308 cannot forward the device code to another origin or to plain
+// HTTP.
+func newDeviceHTTPClient(issuer *url.URL) *http.Client {
+	client := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
 		},
 	}
-
-	return &OAuthConfig{
-		Config:        config,
-		Verifier:      verifier,
-		State:         state, // Store the encoded state for OAuth URL
-		AuthBaseURL:   authBaseURL,
-		OAuthClientID: clientID,
-	}, nil
-}
-
-// authorizationURL returns the authorization request the login opens in the
-// browser, with its PKCE challenge.
-func (oc *OAuthConfig) authorizationURL() string {
-	return oc.Config.AuthCodeURL(oc.State,
-		oauth2.SetAuthURLParam("code_challenge", generateCodeChallenge(oc.Verifier)),
-		oauth2.SetAuthURLParam("code_challenge_method", "S256"),
-	)
-}
-
-// StartOAuthFlow initiates the OAuth flow with browser redirect
-func (oc *OAuthConfig) StartOAuthFlow(ctx context.Context) (*TokenStorage, error) {
-	// Find an available port and get a listener to prevent race conditions
-	listener, port, err := findAvailablePortListener()
-	if err != nil {
-		return nil, fmt.Errorf("failed to find available port: %w", err)
-	}
-	// Note: listener will be closed when server.Shutdown() is called
-
-	// Update the config with the actual port
-	oc.Config.RedirectURL = fmt.Sprintf("%s:%d/callback", RedirectURI, port)
-
-	authURL := oc.authorizationURL()
-
-	// Print URL immediately for manual access (especially useful for headless environments)
-	pterm.Info.Println("Authentication URL:")
-	// Use ANSI hyperlink for modern terminals, falls back to plain URL for others
-	pterm.Printf("  \033]8;;%s\033\\%s\033]8;;\033\\\n\n", authURL, authURL)
-
-	// Try to open browser automatically
-	if err := browser.OpenURL(authURL); err != nil {
-		// Browser launch failed - likely a headless/server environment
-		pterm.Warning.Println("Could not open browser automatically")
-		pterm.Info.Println("Please manually open the URL above (Cmd/Ctrl+Click if supported)")
-	}
-
-	// Start local callback server
-	codeChan := make(chan string, 1)
-	errChan := make(chan error, 1)
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/callback", oc.callbackHandler(codeChan, errChan))
-
-	server := &http.Server{Handler: mux}
-
-	// Start server in background using our already-bound listener
-	go func() {
-		if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
-			errChan <- fmt.Errorf("callback server error: %w", err)
+	if issuer.Scheme == "http" {
+		// Plain HTTP is accepted only for a server on this machine, so the
+		// requests never go through a proxy: HTTP_PROXY would otherwise
+		// carry the device code off the machine for a host such as
+		// "Localhost" that the proxy bypass rules do not recognize.
+		transport := &http.Transport{}
+		if base, ok := http.DefaultTransport.(*http.Transport); ok {
+			transport = base.Clone()
 		}
-	}()
+		transport.Proxy = nil
+		client.Transport = transport
+	}
+	return client
+}
 
-	// Wait for callback or timeout
-	var authCode, orgID, accessScope, projectID string
+func sleepContext(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
 	select {
-	case resultJSON := <-codeChan:
-		// Success - shutdown server
-		server.Shutdown(context.Background())
-		// Parse JSON result containing both code and org_id
-		var result AuthResult
-		if err := json.Unmarshal([]byte(resultJSON), &result); err != nil {
-			return nil, fmt.Errorf("failed to decode auth result: %w", err)
-		}
-		authCode = result.Code
-		orgID = result.OrgID
-		accessScope = result.AccessScope
-		projectID = result.ProjectID
-	case err := <-errChan:
-		server.Shutdown(context.Background())
-		return nil, err
-	case <-time.After(5 * time.Minute):
-		server.Shutdown(context.Background())
-		return nil, fmt.Errorf("authentication timeout after 5 minutes")
+	case <-timer.C:
+		return nil
 	case <-ctx.Done():
-		server.Shutdown(context.Background())
-		return nil, ctx.Err()
+		return ctx.Err()
 	}
-
-	// Exchange authorization code for tokens
-	return oc.exchangeCodeForTokens(ctx, authCode, orgID, accessScope, projectID)
 }
 
-// exchangeCodeForTokens exchanges the authorization code for access and refresh tokens
-func (oc *OAuthConfig) exchangeCodeForTokens(ctx context.Context, code, orgID, accessScope, projectID string) (*TokenStorage, error) {
-	// Use PKCE verifier in token exchange, and include org_id if available
-	var opts []oauth2.AuthCodeOption
-	opts = append(opts, oauth2.SetAuthURLParam("code_verifier", oc.Verifier))
-	if orgID != "" {
-		opts = append(opts, oauth2.SetAuthURLParam("org_id", orgID))
+func (f *deviceFlow) run(ctx context.Context) (*TokenStorage, error) {
+	issuer, err := validateAuthBaseURL(f.authBaseURL, f.allowLoopbackHTTP)
+	if err != nil {
+		return nil, err
+	}
+	f.client = f.newClient(issuer)
+
+	authorization, err := f.requestDeviceAuthorization(ctx)
+	if err != nil {
+		return nil, err
+	}
+	deadline := f.now().Add(time.Duration(authorization.ExpiresIn) * time.Second)
+
+	if authorization.VerificationURIComplete == "" {
+		authorization.VerificationURIComplete = authorization.VerificationURI
+	}
+	if err := pinToIssuerOrigin(issuer, "verification_uri", authorization.VerificationURI); err != nil {
+		return nil, err
+	}
+	if err := pinToIssuerOrigin(issuer, "verification_uri_complete", authorization.VerificationURIComplete); err != nil {
+		return nil, err
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, tokenExchangeTimeout)
+	f.prompt(ctx, authorization)
+	if f.onWaiting != nil {
+		f.onWaiting()
+	}
+
+	interval := defaultPollInterval
+	if authorization.Interval > 0 {
+		interval = time.Duration(authorization.Interval) * time.Second
+	}
+	token, err := f.pollForToken(ctx, authorization.DeviceCode, interval, deadline)
+	if err != nil {
+		return nil, err
+	}
+	return f.tokenStorage(token), nil
+}
+
+// ValidateAuthBaseURL reports whether a login may use authBaseURL as its
+// authorization server, as StartDeviceFlow checks it. A URL that passes holds
+// no credentials, query or fragment, so it can be shown to the user.
+func ValidateAuthBaseURL(authBaseURL string, allowLoopbackHTTP bool) error {
+	_, err := validateAuthBaseURL(authBaseURL, allowLoopbackHTTP)
+	return err
+}
+
+// validateAuthBaseURL checks the authorization server URL before anything is
+// sent to it: the device code is a bearer secret while the login is pending,
+// so it only ever goes to an https origin.
+func validateAuthBaseURL(raw string, allowLoopbackHTTP bool) (*url.URL, error) {
+	// Never echo the raw URL in validation errors: a malformed or opaque URL
+	// may hold credentials.
+	issuer, err := url.Parse(raw)
+	switch {
+	case err != nil:
+		return nil, errors.New("invalid auth base URL: it is not a valid URL")
+	case issuer.User != nil:
+		return nil, errors.New("invalid auth base URL: it must not contain credentials")
+	case strings.ContainsAny(raw, "?#"):
+		return nil, errors.New("invalid auth base URL: it must not contain a query or fragment")
+	case issuer.Hostname() == "":
+		return nil, errors.New("invalid auth base URL: it must be an https URL with a host")
+	case issuer.Scheme == "https":
+		return issuer, nil
+	case issuer.Scheme == "http" && allowLoopbackHTTP && isLoopbackHost(issuer.Hostname()):
+		return issuer, nil
+	default:
+		return nil, errors.New("invalid auth base URL: it must use https")
+	}
+}
+
+func isLoopbackHost(host string) bool {
+	return strings.EqualFold(host, "localhost") || host == "127.0.0.1" || host == "::1"
+}
+
+// pinToIssuerOrigin rejects a verification URL the authorization server
+// returned unless it is on the server's own origin and is safe to print: the
+// URL is opened in the user's browser and written into a terminal hyperlink.
+func pinToIssuerOrigin(issuer *url.URL, field, raw string) error {
+	if raw == "" {
+		return fmt.Errorf("authorization server returned no %s", field)
+	}
+	if !isPrintableASCII(raw) {
+		return fmt.Errorf("authorization server returned a %s with control or non-ASCII characters", field)
+	}
+	verification, err := url.Parse(raw)
+	if err != nil || verification.User != nil || !sameOrigin(issuer, verification) {
+		return fmt.Errorf("authorization server returned a %s outside %s", field, origin(issuer))
+	}
+	return nil
+}
+
+func origin(u *url.URL) string {
+	return u.Scheme + "://" + u.Host
+}
+
+// isPrintableASCII reports whether s is only visible ASCII characters, so
+// printing it cannot move the cursor, start an escape sequence or reorder the
+// text around it.
+func isPrintableASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] <= ' ' || s[i] > '~' {
+			return false
+		}
+	}
+	return true
+}
+
+func (f *deviceFlow) requestDeviceAuthorization(ctx context.Context) (*deviceAuthorization, error) {
+	// No scope is named: the person signing in decides what the login may do
+	// on the authorization server's consent page.
+	form := url.Values{"client_id": {f.clientID}}
+	status, body, err := f.postForm(ctx, f.authBaseURL+"/device_authorization", form, tokenExchangeTimeout)
+	if err != nil {
+		return nil, fmt.Errorf("failed to request a login code: %w", err)
+	}
+	if oauthErr := parseOAuthError(body); oauthErr != nil {
+		return nil, fmt.Errorf("authorization server refused to start the login: %w", oauthErr)
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("login code request failed with status %d", status)
+	}
+
+	var authorization deviceAuthorization
+	if err := json.Unmarshal(body, &authorization); err != nil {
+		return nil, fmt.Errorf("failed to decode the login code response: %w", err)
+	}
+	if authorization.DeviceCode == "" || authorization.UserCode == "" || authorization.ExpiresIn <= 0 {
+		return nil, errors.New("authorization server returned an incomplete login code response")
+	}
+	if !isPrintableASCII(authorization.UserCode) {
+		return nil, errors.New("authorization server returned a user_code with control or non-ASCII characters")
+	}
+	return &authorization, nil
+}
+
+// prompt prints the code and where to enter it, and opens the verification
+// URL when a browser on this machine is likely to be the user's own.
+func (f *deviceFlow) prompt(ctx context.Context, authorization *deviceAuthorization) {
+	complete := authorization.VerificationURIComplete
+
+	// With styling off, the code and URL are printed without escape sequences.
+	userCode, link := authorization.UserCode, complete
+	if !pterm.RawOutput {
+		userCode = pterm.Bold.Sprint(userCode)
+		// A hyperlink in terminals that support them, the plain URL in the rest.
+		link = "\033]8;;" + complete + "\033\\" + complete + "\033]8;;\033\\"
+	}
+	pterm.Info.Println("Confirm this code in your browser:")
+	pterm.Printf("\n    %s\n\n", userCode)
+	pterm.Info.Println("Open this URL to sign in and approve the login:")
+	pterm.Printf("  %s\n\n", link)
+	if authorization.VerificationURI != complete {
+		pterm.Info.Printf("Or open %s on any device and enter the code\n", authorization.VerificationURI)
+	}
+	pterm.Info.Printf("The code expires in %s\n", time.Duration(authorization.ExpiresIn)*time.Second)
+
+	if f.noBrowser || !f.interactive() || f.getenv("SSH_CONNECTION") != "" {
+		return
+	}
+	f.openBrowser(ctx, complete)
+}
+
+// openBrowser starts the browser without making the login wait for it: the
+// command that opens a URL can keep running for as long as the browser it
+// started. A launch that fails at once is reported; after browserWait the
+// login moves on and the outcome is ignored, so nothing is printed once the
+// caller is waiting.
+func (f *deviceFlow) openBrowser(ctx context.Context, target string) {
+	launched := make(chan error, 1)
+	go func() { launched <- f.openURL(target) }()
+
+	timer := time.NewTimer(f.browserWait)
+	defer timer.Stop()
+	select {
+	case err := <-launched:
+		if err != nil {
+			pterm.Info.Println("Could not open a browser automatically; open the URL above to continue")
+		}
+	case <-timer.C:
+	case <-ctx.Done():
+	}
+}
+
+// pollForToken polls the token endpoint until the authorization server
+// decides the login or the device code's deadline passes.
+func (f *deviceFlow) pollForToken(ctx context.Context, deviceCode string, interval time.Duration, deadline time.Time) (*TokenResponse, error) {
+	var backoff time.Duration
+	var unavailable error
+	for {
+		wait := interval + backoff
+		remaining := deadline.Sub(f.now())
+		if wait >= remaining {
+			if remaining > 0 {
+				if err := f.sleep(ctx, remaining); err != nil {
+					return nil, err
+				}
+			}
+			if unavailable != nil {
+				return nil, fmt.Errorf("%w (the last attempt to reach the authorization server failed: %v)", ErrDeviceCodeExpired, unavailable)
+			}
+			return nil, ErrDeviceCodeExpired
+		}
+		if err := f.sleep(ctx, wait); err != nil {
+			return nil, err
+		}
+
+		token, err := f.requestToken(ctx, deviceCode, min(f.pollTimeout, deadline.Sub(f.now())))
+		var oauthErr *oauthError
+		switch {
+		case err == nil:
+			return token, nil
+		case errors.Is(err, errTransientPoll):
+			unavailable = err
+			if backoff == 0 {
+				backoff = pollBackoffSeed
+			} else {
+				backoff = min(backoff*2, pollBackoffMax)
+			}
+		case !errors.As(err, &oauthErr):
+			return nil, err
+		case oauthErr.Code == "authorization_pending":
+			unavailable = nil
+			backoff = 0
+		case oauthErr.Code == "slow_down":
+			unavailable = nil
+			interval += slowDownIncrement
+		case oauthErr.Code == "access_denied":
+			return nil, ErrAuthorizationDenied
+		case oauthErr.Code == "expired_token":
+			return nil, ErrDeviceCodeExpired
+		case oauthErr.Code == "invalid_grant":
+			return nil, errors.New("the login code is no longer valid; run 'kernel login' again")
+		default:
+			return nil, fmt.Errorf("authorization server stopped the login: %w", oauthErr)
+		}
+	}
+}
+
+// requestToken polls the token endpoint once. An OAuth error body decides
+// the outcome whatever the HTTP status; only a response without one can be
+// transient.
+func (f *deviceFlow) requestToken(ctx context.Context, deviceCode string, timeout time.Duration) (*TokenResponse, error) {
+	form := url.Values{
+		"grant_type":  {deviceCodeGrantType},
+		"device_code": {deviceCode},
+		"client_id":   {f.clientID},
+	}
+	status, body, err := f.postForm(ctx, tokenURL(f.authBaseURL), form, timeout)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("%w: %v", errTransientPoll, err)
+	}
+	if oauthErr := parseOAuthError(body); oauthErr != nil {
+		return nil, oauthErr
+	}
+	switch {
+	case status == http.StatusOK:
+		var token TokenResponse
+		if err := json.Unmarshal(body, &token); err != nil {
+			return nil, fmt.Errorf("failed to decode the token response: %w", err)
+		}
+		if token.AccessToken == "" {
+			return nil, errors.New("authorization server returned a token response without an access token")
+		}
+		return &token, nil
+	case status >= http.StatusInternalServerError:
+		return nil, fmt.Errorf("%w: token endpoint returned status %d", errTransientPoll, status)
+	default:
+		return nil, fmt.Errorf("token endpoint returned unexpected status %d", status)
+	}
+}
+
+func (f *deviceFlow) postForm(ctx context.Context, endpoint string, form url.Values, timeout time.Duration) (int, []byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	token, err := oc.Config.Exchange(ctx, code, opts...)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return nil, fmt.Errorf("failed to exchange code for token: %w", err)
+		return 0, nil, err
 	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
 
-	if value, ok := token.Extra("org_id").(string); ok && value != "" {
-		orgID = value
+	resp, err := f.client.Do(req)
+	if err != nil {
+		return 0, nil, err
 	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxOAuthResponseBytes))
+	if err != nil {
+		return 0, nil, err
+	}
+	return resp.StatusCode, body, nil
+}
+
+// parseOAuthError returns the OAuth error a response body carries, or nil
+// when the body is not an OAuth error response (RFC 6749 section 5.2).
+func parseOAuthError(body []byte) *oauthError {
+	var oauthErr oauthError
+	if err := json.Unmarshal(body, &oauthErr); err != nil || !isOAuthErrorCode(oauthErr.Code) {
+		return nil
+	}
+	return &oauthErr
+}
+
+// isOAuthErrorCode reports whether code is in the character set RFC 6749
+// allows an error code: printable ASCII without the double quote or backslash.
+func isOAuthErrorCode(code string) bool {
+	for i := 0; i < len(code); i++ {
+		if c := code[i]; c < ' ' || c > '~' || c == '"' || c == '\\' {
+			return false
+		}
+	}
+	return code != ""
+}
+
+// tokenStorage maps a token response to the credentials to save, the same
+// way RefreshTokens maps the responses that follow it.
+func (f *deviceFlow) tokenStorage(token *TokenResponse) *TokenStorage {
 	// A response that states the access scope also lists the projects a
 	// grant is limited to, so its scope is recorded.
-	scopeRecorded := false
-	if value, ok := token.Extra("access_scope").(string); ok && value != "" {
-		accessScope = value
-		scopeRecorded = true
-	}
-	if value, ok := token.Extra("project_id").(string); ok {
-		projectID = value
-	}
+	accessScope := token.AccessScope
+	scopeRecorded := accessScope != ""
 	if accessScope == "" {
 		accessScope = "organization"
 	}
+	projectID := token.ProjectID
 	if accessScope == "organization" {
 		projectID = ""
 	}
-	projects, _ := projectsFromResponse(token.Extra("projects"))
+	var projects []string
+	for _, id := range token.Projects {
+		if id != "" {
+			projects = append(projects, id)
+		}
+	}
+	var expiresAt time.Time
+	if token.ExpiresIn > 0 {
+		expiresAt = f.now().Add(time.Duration(token.ExpiresIn) * time.Second)
+	}
 
 	return &TokenStorage{
 		AccessToken:   token.AccessToken,
 		RefreshToken:  token.RefreshToken,
-		ExpiresAt:     token.Expiry,
-		OrgID:         orgID,
+		ExpiresAt:     expiresAt,
+		OrgID:         token.OrgID,
 		AccessScope:   accessScope,
 		ProjectID:     projectID,
 		Projects:      projects,
 		ScopeRecorded: scopeRecorded,
-		AuthBaseURL:   oc.AuthBaseURL,
-		OAuthClientID: oc.OAuthClientID,
-	}, nil
+		AuthBaseURL:   f.authBaseURL,
+		OAuthClientID: f.clientID,
+	}
 }
 
 // errRefreshTokenRejected means the auth server refused the refresh token
@@ -413,60 +745,4 @@ func projectsFromResponse(value interface{}) (projects []string, ok bool) {
 		}
 	}
 	return projects, true
-}
-
-// generateCodeVerifier generates a cryptographically secure random string for PKCE
-func generateCodeVerifier() (string, error) {
-	bytes := make([]byte, 32)
-	if _, err := rand.Read(bytes); err != nil {
-		return "", err
-	}
-	return base64.URLEncoding.WithPadding(base64.NoPadding).EncodeToString(bytes), nil
-}
-
-// generateCodeChallenge generates the code challenge from the verifier
-func generateCodeChallenge(verifier string) string {
-	hash := sha256.Sum256([]byte(verifier))
-	return base64.URLEncoding.WithPadding(base64.NoPadding).EncodeToString(hash[:])
-}
-
-// findAvailablePortListener tries to find an available port and returns a listener
-// This prevents race conditions by keeping the port bound until the server is ready
-func findAvailablePortListener() (net.Listener, int, error) {
-	// Uncommon ports that are unlikely to conflict with dev servers
-	// These should be added to your Clerk redirect URIs
-	preferredPorts := []int{58432, 58433, 58434, 58435, 58436, 58437, 58438, 58439}
-
-	for _, port := range preferredPorts {
-		listener, err := net.Listen("tcp", fmt.Sprintf("localhost:%d", port))
-		if err == nil {
-			return listener, port, nil
-		}
-	}
-
-	// If all preferred ports are taken, try any available port
-	listener, err := net.Listen("tcp", "localhost:0")
-	if err != nil {
-		return nil, 0, fmt.Errorf("no available ports found")
-	}
-	port := listener.Addr().(*net.TCPAddr).Port
-	return listener, port, nil
-}
-
-// generateRandomString generates a cryptographically secure random string
-func generateRandomString(length int) (string, error) {
-	// Base64 encoding expands data by 4/3, so to get at least 'length' characters,
-	// we need at least (length * 3 + 3) / 4 bytes (adding 3 for ceiling division)
-	bytesNeeded := (length*3 + 3) / 4
-
-	bytes := make([]byte, bytesNeeded)
-	if _, err := rand.Read(bytes); err != nil {
-		return "", err
-	}
-
-	encoded := base64.URLEncoding.WithPadding(base64.NoPadding).EncodeToString(bytes)
-	if len(encoded) > length {
-		encoded = encoded[:length]
-	}
-	return encoded, nil
 }
