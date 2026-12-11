@@ -377,8 +377,12 @@ func printVaultOperationHints(item *kernel.VaultItemUnion, vault, key, project s
 				command += " --field '<passkey-field>'"
 			}
 		}
-		if op.Type == "authorize" && (item.Type == "card" || item.Type == "payment_request") && item.Spec.Provider == "link" && item.State.Status == "requested" {
-			command += " --browser-id '<browser-session-id>' --page-url '<checkout-page-url>'"
+		if op.Type == "authorize" {
+			if isVGSCardItem(item) || (item.State.Status == "requested" && isVaultPurchaseItem(item, "kernel")) {
+				command += " --browser-id '<browser-session-id>'"
+			} else if item.State.Status == "requested" && isVaultPurchaseItem(item, "link") {
+				command += " --browser-id '<browser-session-id>' --page-url '<checkout-page-url>'"
+			}
 		}
 		pterm.Printf("invoke: %s -- %s %s %s\n", command, vaultShellArgument(vault), vaultShellArgument(key), vaultShellArgument(op.Type))
 	}

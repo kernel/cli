@@ -122,6 +122,8 @@ func kernelVaultRequestError(err error, operation string) error {
 	switch {
 	case apiErr.StatusCode == 429:
 		guidance = retryAfterWait(apiErr) + "; " + guidance
+	case operation == "authorize" && (body.Code == "browser_unavailable" || body.Code == "browser_not_found"):
+		guidance = "no payment request was made; fix --browser-id to name an active browser session created with --vault for this vault, then authorize again"
 	case apiErr.StatusCode == 409 && operation == "authorize":
 		guidance = "authorization may be in flight, unresolved or unavailable in this state; there are no authorize inputs to fix. " + guidance
 	case apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 && apiErr.StatusCode != 408:
