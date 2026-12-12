@@ -1972,6 +1972,36 @@ func TestBrowsersGet_JSONOutput(t *testing.T) {
 	assert.Contains(t, out, "sess-json")
 }
 
+func TestBrowsersGet_UsageDetails(t *testing.T) {
+	for _, tt := range []struct {
+		name, body    string
+		want, missing []string
+	}{
+		{"live", `{"session_id":"live","usage":{"uptime_ms":54321,"current_memory_bytes":12345678,"peak_memory_bytes":23456789}}`,
+			[]string{"Uptime (ms)", "54321", "Current Guest Memory (bytes)", "12345678", "Peak Guest Memory (bytes)", "23456789"}, nil},
+		{"deleted", `{"session_id":"deleted","usage_status":"ready","usage":{"uptime_ms":0,"peak_memory_bytes":23456789}}`,
+			[]string{"Usage Status", "ready", "Uptime (ms)", "Peak Guest Memory (bytes)", "23456789"}, []string{"Current Guest Memory (bytes)"}},
+		{"pending", `{"session_id":"pending","usage_status":"pending"}`,
+			[]string{"Usage Status", "pending"}, []string{"Uptime (ms)", "Current Guest Memory (bytes)", "Peak Guest Memory (bytes)"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var res kernel.BrowserGetResponse
+			require.NoError(t, json.Unmarshal([]byte(tt.body), &res))
+			fake := &FakeBrowsersService{GetFunc: func(context.Context, string, kernel.BrowserGetParams, ...option.RequestOption) (*kernel.BrowserGetResponse, error) {
+				return &res, nil
+			}}
+			buf := capturePtermOutput(t)
+			require.NoError(t, (BrowsersCmd{browsers: fake}).Get(context.Background(), BrowsersGetInput{Identifier: tt.name}))
+			for _, want := range tt.want {
+				assert.Contains(t, buf.String(), want)
+			}
+			for _, missing := range tt.missing {
+				assert.NotContains(t, buf.String(), missing)
+			}
+		})
+	}
+}
+
 func TestBrowsersGet_NotFound(t *testing.T) {
 	setupStdoutCapture(t)
 
