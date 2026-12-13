@@ -153,6 +153,8 @@ func startViewer(t *testing.T, ctx context.Context, cdpURL string, reconnect fun
 		_ = inR.Close()
 		_ = inW.Close()
 	})
+	t.Setenv("TMUX", "")
+	t.Setenv("TERM", "xterm-256color")
 	h := &viewerHarness{inR: inR, inW: inW, out: &syncBuffer{}, errCh: make(chan error, 1)}
 	notTTY := false
 	isRex := true

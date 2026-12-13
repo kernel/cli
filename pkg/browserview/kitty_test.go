@@ -40,11 +40,13 @@ func TestEncodeKittyFrameChunkingAndZlibRoundtrip(t *testing.T) {
 	}
 
 	layout := ComputeLayout(TermSize{Cols: 100, Rows: 40, PixelW: 1000, PixelH: 800}, 120, 80, 1)
-	out, err := EncodeKittyFrame(img, layout)
+	rgbIn, w, h := ImageToRGB24(img)
+	pw := NewPayloadWriter(TransportInline, TmuxWrapper{})
+	out, err := pw.EncodeKittyImage(kittyImageID, kittyPlaceID, rgbIn, w, h, layout.StartCol, layout.StartRow, layout.DrawCols, layout.DrawRows, 0, 0)
 	require.NoError(t, err)
 
 	s := string(out)
-	assert.Contains(t, s, "a=T,f=24,s=120,v=80,o=z,i=1,p=1")
+	assert.Contains(t, s, "a=T,f=24,s=120,v=80,o=z,t=d,i=1,p=1")
 	assert.Contains(t, s, ",C=1,q=2,")
 
 	// Extract all APC payloads and verify chunking <= 4096 and final m=0.
@@ -60,7 +62,7 @@ func TestEncodeKittyFrameChunkingAndZlibRoundtrip(t *testing.T) {
 		require.Greater(t, semi, 0)
 		ctrl := chunk[:semi]
 		payload := chunk[semi+1:]
-		assert.LessOrEqual(t, len(payload), kittyChunkSize)
+		assert.LessOrEqual(t, len(payload), inlineChunkSize)
 		if idx < len(parts)-1 {
 			assert.Contains(t, ctrl, "m=1")
 		} else {

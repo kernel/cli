@@ -28,11 +28,11 @@ func newBrowsersAttachCommand() *cobra.Command {
 Emits Rex-compatible OSC 2 (tab title), OSC 7501 (Program Status Protocol), and OSC 7577 (Program Resume Protocol).
 
 Local command prefix: Ctrl+]
-  l  navigate to URL        r  reload page
+  l  navigate to URL        g  grab element -> agent
+  r  reload page            t  next tab
   [  back                   ]  forward
-  t  next tab               p  pause/resume stream
-  o  open native live view  q  detach (keep browser)
-  x  delete browser and exit`,
+  p  pause/resume stream    o  open native live view
+  q  detach (keep browser)  x  delete browser and exit`,
 		Args: cobra.ExactArgs(1),
 		RunE: runBrowsersAttach,
 	}
@@ -42,6 +42,7 @@ Local command prefix: Ctrl+]
 	cmd.Flags().Bool("fit-viewport", false, "Resize the browser's display to match the terminal pane instead of letterboxing (changes the session viewport for all viewers)")
 	cmd.Flags().String("renderer", "auto", "Terminal renderer: 'auto', 'kitty', or 'halfblock'")
 	cmd.Flags().Bool("no-chrome", false, "Hide the top status and URL bar")
+	addSplitFlags(cmd)
 
 	return cmd
 }
@@ -114,6 +115,11 @@ func buildAttachResumeArgv(argv0, sessionID string, in browsersAttachInput) []st
 }
 
 func runBrowsersAttach(cmd *cobra.Command, args []string) error {
+	splitDir, splitRatio, splitRequested, err := splitRequest(cmd)
+	if err != nil {
+		return err
+	}
+
 	fps, _ := cmd.Flags().GetInt("fps")
 	quality, _ := cmd.Flags().GetInt("quality")
 	fitViewport, _ := cmd.Flags().GetBool("fit-viewport")
@@ -144,6 +150,22 @@ func runBrowsersAttach(cmd *cobra.Command, args []string) error {
 		RendererSet: cmd.Flags().Changed("renderer"),
 		NoChrome:    noChrome,
 		Project:     project,
+	}
+
+	if splitRequested {
+		if in.Renderer == browserview.RendererKitty && browserview.NewTmuxWrapper(os.Getenv).Enabled {
+			return fmt.Errorf("--renderer=kitty is not supported inside tmux (use --renderer=halfblock or run outside tmux)")
+		}
+		exe, _ := os.Executable()
+		if exe == "" {
+			exe = os.Args[0]
+		}
+		_, newPaneID, serr := LaunchInTerminalSplit(cmd.Context(), splitDir, splitRatio, buildAttachResumeArgv(exe, in.Identifier, in))
+		if serr != nil && newPaneID != "" {
+			fmt.Fprintf(cmd.ErrOrStderr(), "warning: split pane %s opened, but sizing failed: %v\n", newPaneID, serr)
+			return nil
+		}
+		return serr
 	}
 
 	client := getKernelClient(cmd)

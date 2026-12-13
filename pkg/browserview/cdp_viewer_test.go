@@ -59,6 +59,8 @@ func TestDialCDPRedactsTokenFromError(t *testing.T) {
 }
 
 func TestViewerEndToEndMockCDP(t *testing.T) {
+	t.Setenv("TMUX", "")
+	t.Setenv("TERM", "xterm-256color")
 	var mu sync.Mutex
 	var mouseEvents []map[string]any
 	var lastNavURL string
@@ -174,15 +176,9 @@ func TestViewerEndToEndMockCDP(t *testing.T) {
 			case "Page.startScreencast":
 				sendResp(map[string]any{})
 				if req.SessionID == "sess-tgt-fg" {
-					// Two frames back-to-back to verify delayed paint of final frame.
 					sendEvent(req.SessionID, "Page.screencastFrame", map[string]any{
 						"data":      b64Frame1,
 						"sessionId": 7,
-						"metadata":  map[string]any{"deviceWidth": 1000, "deviceHeight": 780},
-					})
-					sendEvent(req.SessionID, "Page.screencastFrame", map[string]any{
-						"data":      b64Frame2,
-						"sessionId": 8,
 						"metadata":  map[string]any{"deviceWidth": 1000, "deviceHeight": 780},
 					})
 					select {
@@ -191,10 +187,20 @@ func TestViewerEndToEndMockCDP(t *testing.T) {
 					}
 				}
 			case "Page.screencastFrameAck":
+				fid := int(req.Params["sessionId"].(float64))
 				mu.Lock()
-				ackedFrames = append(ackedFrames, int(req.Params["sessionId"].(float64)))
+				ackedFrames = append(ackedFrames, fid)
 				mu.Unlock()
 				sendResp(map[string]any{})
+				if fid == 7 {
+					// Send frame 2 immediately after frame 1 ACK (within the 100ms FPS interval)
+					// to exercise delayed paint via frameTimer, matching real Chromium backpressure.
+					sendEvent(req.SessionID, "Page.screencastFrame", map[string]any{
+						"data":      b64Frame2,
+						"sessionId": 8,
+						"metadata":  map[string]any{"deviceWidth": 1000, "deviceHeight": 780},
+					})
+				}
 			case "Input.dispatchMouseEvent":
 				// Simulate 220ms CDP RTT so arrival-time tracking is required for double-click.
 				time.Sleep(220 * time.Millisecond)
@@ -285,8 +291,8 @@ func TestViewerEndToEndMockCDP(t *testing.T) {
 	<-frameSent
 	require.Eventually(t, func() bool {
 		s := outBuf.String()
-		return strings.Contains(s, "\x1b_Ga=T,f=24,s=64,v=48,o=z,i=1,p=1") &&
-			strings.Contains(s, "\x1b_Ga=T,f=24,s=32,v=24,o=z,i=1,p=1")
+		return strings.Contains(s, "\x1b_Ga=T,f=24,s=64,v=48,o=z,t=d,i=1,p=1") &&
+			strings.Contains(s, "\x1b_Ga=T,f=24,s=32,v=24,o=z,t=d,i=1,p=1")
 	}, 2*time.Second, 15*time.Millisecond)
 
 	// Buffered double-click + release in chrome bar despite 220ms CDP RTT per event.
@@ -360,6 +366,8 @@ func TestViewerEndToEndMockCDP(t *testing.T) {
 }
 
 func TestViewerNoChromeLiveLinkOverlay(t *testing.T) {
+	t.Setenv("TMUX", "")
+	t.Setenv("TERM", "xterm-256color")
 	liveURL := "https://live.example.com/view?jwt=nochrome"
 	b64Frame := base64.StdEncoding.EncodeToString(makeTestJPEG(t, 80, 48))
 
@@ -458,6 +466,8 @@ func TestViewerNoChromeLiveLinkOverlay(t *testing.T) {
 }
 
 func TestViewerTabSwitchCyclingGatingAndFailureRecovery(t *testing.T) {
+	t.Setenv("TMUX", "")
+	t.Setenv("TERM", "xterm-256color")
 	var mu sync.Mutex
 	failAttachC := true
 	failScreencastC := true
@@ -801,13 +811,16 @@ func TestHandleTargetLifecycleCommitInterleavings(t *testing.T) {
 		targetID:         "A",
 		pendingSessionID: "sess-B",
 		pendingTargetID:  "B",
-		events:           make(chan CDPEvent, 4),
+		mailbox:          newCDPMailbox(),
 		done:             make(chan struct{}),
 	}
-	assert.False(t, c1.handleTargetLifecycle("sess-B", "B"), "closing pending B must not emit active detach for A")
+	active, retired := c1.handleTargetLifecycle("sess-B", "B")
+	assert.False(t, active, "closing pending B must not emit active detach for A")
+	assert.Contains(t, retired, "sess-B")
 	assert.True(t, c1.pendingInvalidated)
 	// Session ID mismatch must NOT match via reused targetID.
-	assert.False(t, c1.handleTargetLifecycle("sess-old", "A"))
+	active, _ = c1.handleTargetLifecycle("sess-old", "A")
+	assert.False(t, active)
 
 	// Case 2: Commit promotes B before lifecycle acquires lock -> lifecycle emits active detach for B.
 	c2 := &CDPClient{
@@ -815,15 +828,21 @@ func TestHandleTargetLifecycleCommitInterleavings(t *testing.T) {
 		targetID:         "A",
 		pendingSessionID: "sess-B",
 		pendingTargetID:  "B",
-		events:           make(chan CDPEvent, 4),
+		mailbox:          newCDPMailbox(),
 		done:             make(chan struct{}),
 	}
 	c2.setSession("sess-B", "B")
-	assert.True(t, c2.handleTargetLifecycle("sess-B", "B"), "closing B after commit promoted it must emit active detach for B")
-	assert.True(t, c2.handleTargetLifecycle("", "B"), "target-only destroy for active B must emit active detach")
+	active, retired = c2.handleTargetLifecycle("sess-B", "B")
+	assert.True(t, active, "closing B after commit promoted it must emit active detach for B")
+	assert.Contains(t, retired, "sess-B")
+	active, retired = c2.handleTargetLifecycle("", "B")
+	assert.True(t, active, "target-only destroy for active B must emit active detach")
+	assert.Contains(t, retired, "sess-B")
 }
 
 func TestViewerAbortedSwitchPreservesActiveLayout(t *testing.T) {
+	t.Setenv("TMUX", "")
+	t.Setenv("TERM", "xterm-256color")
 	var mu sync.Mutex
 	var lastMouseY float64
 	mouseDone := make(chan struct{}, 2)

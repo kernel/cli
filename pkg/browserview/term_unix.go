@@ -3,12 +3,24 @@
 package browserview
 
 import (
+	"fmt"
 	"os"
 	"os/signal"
 	"syscall"
 
 	"golang.org/x/sys/unix"
 )
+
+func verifyDirOwnership(info os.FileInfo) error {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return nil
+	}
+	if int(st.Uid) != os.Getuid() {
+		return fmt.Errorf("grab directory is owned by uid %d, want %d", st.Uid, os.Getuid())
+	}
+	return nil
+}
 
 func queryTermSize(fd int) TermSize {
 	ws, err := unix.IoctlGetWinsize(fd, unix.TIOCGWINSZ)

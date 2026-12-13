@@ -2,18 +2,13 @@ package browserview
 
 import (
 	"bytes"
-	"encoding/base64"
 	"fmt"
 	"image"
-	"strings"
-
-	"github.com/klauspost/compress/zlib"
 )
 
 const (
-	kittyChunkSize = 4096
-	kittyImageID   = 1
-	kittyPlaceID   = 1
+	kittyImageID = 1
+	kittyPlaceID = 1
 )
 
 type RendererMode string
@@ -27,15 +22,7 @@ const (
 // DetectRenderer picks Kitty Graphics Protocol for terminals known to support it
 // (Rex, Ghostty, Kitty, WezTerm) and falls back to 24-bit Unicode half-blocks elsewhere.
 func DetectRenderer(getenv func(string) string) RendererMode {
-	termProg := strings.ToLower(strings.TrimSpace(getenv("TERM_PROGRAM")))
-	term := strings.ToLower(strings.TrimSpace(getenv("TERM")))
-	if termProg == "rex" || termProg == "ghostty" || termProg == "wezterm" || termProg == "kitty" {
-		return RendererKitty
-	}
-	if strings.Contains(term, "rex") || strings.Contains(term, "ghostty") || strings.Contains(term, "kitty") {
-		return RendererKitty
-	}
-	if getenv("KITTY_WINDOW_ID") != "" || getenv("GHOSTTY_RESOURCES_DIR") != "" || getenv("REX_BLOCK") != "" {
+	if identityFromEnv(getenv) != IdentityUnknown {
 		return RendererKitty
 	}
 	return RendererHalfblock
@@ -113,65 +100,6 @@ func clampByte(v int32) byte {
 		return 255
 	}
 	return byte(v)
-}
-
-// EncodeKittyFrame encodes img into Kitty Graphics Protocol APC chunks using zlib-compressed RGB24
-// and fixed image/placement IDs (i=1,p=1) for atomic, flicker-free GPU texture replacement.
-func EncodeKittyFrame(img image.Image, layout Layout) ([]byte, error) {
-	rgb, w, h := ImageToRGB24(img)
-	if w <= 0 || h <= 0 {
-		return nil, fmt.Errorf("empty image dimensions %dx%d", w, h)
-	}
-
-	var compressed bytes.Buffer
-	zw, err := zlib.NewWriterLevel(&compressed, zlib.BestSpeed)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := zw.Write(rgb); err != nil {
-		_ = zw.Close()
-		return nil, err
-	}
-	if err := zw.Close(); err != nil {
-		return nil, err
-	}
-
-	encoded := base64.StdEncoding.EncodeToString(compressed.Bytes())
-
-	var out bytes.Buffer
-	out.Grow(len(encoded) + 256)
-	// Position cursor at top-left cell of the letterboxed image region.
-	fmt.Fprintf(&out, "\x1b[%d;%dH", layout.StartRow, layout.StartCol)
-
-	header := fmt.Sprintf(
-		"a=T,f=24,s=%d,v=%d,o=z,i=%d,p=%d,c=%d,r=%d,C=1,q=2",
-		w, h, kittyImageID, kittyPlaceID, layout.DrawCols, layout.DrawRows,
-	)
-
-	if len(encoded) <= kittyChunkSize {
-		fmt.Fprintf(&out, "\x1b_G%s,m=0;%s\x1b\\", header, encoded)
-		return out.Bytes(), nil
-	}
-
-	for i := 0; i < len(encoded); i += kittyChunkSize {
-		end := i + kittyChunkSize
-		more := 1
-		if end >= len(encoded) {
-			end = len(encoded)
-			more = 0
-		}
-		if i == 0 {
-			fmt.Fprintf(&out, "\x1b_G%s,m=%d;%s\x1b\\", header, more, encoded[i:end])
-		} else {
-			fmt.Fprintf(&out, "\x1b_Gm=%d;%s\x1b\\", more, encoded[i:end])
-		}
-	}
-	return out.Bytes(), nil
-}
-
-// DeleteKittyImage returns the Kitty Graphics command to free image ID 1 on exit.
-func DeleteKittyImage() string {
-	return fmt.Sprintf("\x1b_Ga=d,d=I,i=%d,q=2\x1b\\", kittyImageID)
 }
 
 // RenderHalfblock renders img using 24-bit ANSI upper half-block characters (▀)

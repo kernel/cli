@@ -47,7 +47,13 @@ rex do kernel_vaults   list_only=true --json
 
 Every action returns structured JSON (`session_id`, `block_id`, `window_id`, `cdp_ws_url`, `live_view_url`) when run with `--json`.
 
-**Split a live browser beside your current pane:**
+**Split a live browser directly from the CLI (works even without `kernel.lua`):**
+```sh
+kernel browsers create --start-url http://localhost:3000 --split right -o json
+kernel browsers attach <session_id> --split right --split-ratio 0.45
+```
+
+**Split a live browser via Rex Lua actions (includes profile/proxy/vault defaults):**
 ```sh
 rex do kernel_split url=http://localhost:3000 profile=my-profile proxy=my-proxy vaults=my-vault --json
 ```
@@ -88,9 +94,15 @@ Delete the cloud browser and automatically close any Rex panes attached to it:
 rex do kernel_delete session_id=<session_id> --json
 ```
 
+If using the CLI without `kernel.lua`:
+
+```sh
+kernel browsers delete <session_id>
+```
+
 ## Gotchas
 
 - **Auth inside Rex actions:** `rex do` executes `kernel` inside the Rex server's environment, which does not inherit shell-only `KERNEL_API_KEY` exports. If `rex do kernel_*` fails with `Authentication required` even though `kernel` works in your shell, ask the user to run `kernel login` to refresh saved OAuth credentials.
 - **Avoid accidental UI prompts:** `rex do` prompts connected Mac/iOS clients via `rex.ui.*` when interactive actions omit required inputs. Pass `list_only=true` on `kernel_profiles`/`kernel_proxies`/`kernel_vaults`, and pass `session_id` on `kernel_attach`/`kernel_delete`.
-- **Viewer hotkeys (for the human):** `Ctrl+]` prefix inside a browser pane — `l` URL bar, `r` reload, `[`/`]` back/forward, `t` next tab, `p` pause/resume, `o` copy/show native WebRTC live view link (OSC 52 + OSC 8), `q` detach (keeps cloud browser running), `x` delete browser and exit.
+- **Viewer hotkeys (for the human):** `Ctrl+]` prefix inside a browser pane — `l` URL bar, `g` grab element and send selector/HTML/screenshot to the adjacent coding-agent pane, `r` reload, `[`/`]` back/forward, `t` next tab, `p` pause/resume, `o` copy/show native WebRTC live view link (OSC 52 + OSC 8), `q` detach (keeps cloud browser running), `x` delete browser and exit.
 - **Latest guide:** run `kernel rex skill` at any time to print the current version of this skill.

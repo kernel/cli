@@ -26,6 +26,7 @@ const (
 	EventPaste
 	EventFocus
 	EventCommand
+	EventResize
 )
 
 type InputEvent struct {
@@ -49,10 +50,11 @@ type InputEvent struct {
 	DeltaX      float64
 	DeltaY      float64
 
-	// Paste / Focus / Command
-	PasteText string
-	Focused   bool
-	Command   byte
+	// Paste / Focus / Command / In-band Resize
+	PasteText  string
+	Focused    bool
+	Command    byte
+	ResizeSize TermSize
 }
 
 // InputParser incrementally decodes raw terminal stdin bytes (SGR mouse,
@@ -316,6 +318,12 @@ func (p *InputParser) parseCSI(buf []byte, started time.Time) (consumed int, ev 
 			}
 			if final == 'O' && params == "" {
 				return consumed, &InputEvent{Kind: EventFocus, Focused: false}, false
+			}
+			if final == 't' && strings.HasPrefix(params, "48;") {
+				if sz, ok := ParseInBandResize(params); ok {
+					return consumed, &InputEvent{Kind: EventResize, ResizeSize: sz}, false
+				}
+				return consumed, nil, false
 			}
 			if (final == 'M' || final == 'm') && strings.HasPrefix(params, "<") {
 				return consumed, p.parseSGRMouse(params[1:], final == 'M'), false

@@ -27,6 +27,8 @@ func runViewer(t *testing.T, ctx context.Context, cdpURL string, mod func(*Optio
 		_ = inR.Close()
 		_ = inW.Close()
 	})
+	t.Setenv("TMUX", "")
+	t.Setenv("TERM", "xterm-256color")
 	h := &viewerHarness{inR: inR, inW: inW, out: &syncBuffer{}, errCh: make(chan error, 1)}
 	notTTY := false
 	isRex := true
@@ -112,7 +114,7 @@ func TestFitViewportWithoutResizerLetterboxes(t *testing.T) {
 }
 
 func TestSubframeLoadingDoesNotFlipPageStatus(t *testing.T) {
-	c := &CDPClient{events: make(chan CDPEvent, 8), done: make(chan struct{})}
+	c := &CDPClient{mailbox: newCDPMailbox(), done: make(chan struct{})}
 	c.setSession("s1", "main-target")
 
 	params := func(frameID string) json.RawMessage {
@@ -121,16 +123,18 @@ func TestSubframeLoadingDoesNotFlipPageStatus(t *testing.T) {
 	}
 	c.handleEvent(cdpEnvelope{Method: "Page.frameStartedLoading", SessionID: "s1", Params: params("iframe-1")})
 	c.handleEvent(cdpEnvelope{Method: "Page.frameStoppedLoading", SessionID: "s1", Params: params("iframe-1")})
-	require.Len(t, c.events, 0, "iframe loads must not change loading state")
+	_, ok, _ := c.PopEvent()
+	require.False(t, ok, "iframe loads must not change loading state")
 
 	c.handleEvent(cdpEnvelope{Method: "Page.frameStartedLoading", SessionID: "s1", Params: params("main-target")})
-	require.Len(t, c.events, 1)
-	ev := <-c.events
+	ev, ok, _ := c.PopEvent()
+	require.True(t, ok)
 	require.NotNil(t, ev.Loading)
 	assert.True(t, *ev.Loading)
 
 	c.handleEvent(cdpEnvelope{Method: "Page.frameStoppedLoading", SessionID: "s1", Params: params("main-target")})
-	ev = <-c.events
+	ev, ok, _ = c.PopEvent()
+	require.True(t, ok)
 	require.NotNil(t, ev.Loading)
 	assert.False(t, *ev.Loading)
 }

@@ -2,7 +2,9 @@ package browserview
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,11 +37,14 @@ type ScreencastFrame struct {
 
 type CDPEvent struct {
 	SessionID         string
+	DocGen            uint64
 	Frame             *ScreencastFrame
 	URL               string
 	Title             string
+	Navigated         bool // true only on Page.frameNavigated (not initial target metadata)
 	Loading           *bool
 	Dialog            *DialogEvent
+	CursorShape       string
 	DetachedSessionID string
 	DetachedTargetID  string
 	Closed            error
@@ -87,6 +92,149 @@ type targetInfo struct {
 	Attached bool   `json:"attached"`
 }
 
+// cdpMailbox separates reliable control events (never dropped) from high-frequency
+// per-session latest-wins frames and cursor updates. notify is never closed so
+// pop() can safely re-signal after close() without panicking.
+type cdpMailbox struct {
+	mu           sync.Mutex
+	closed       bool
+	control      []CDPEvent
+	latestCursor *CDPEvent
+	latestFrames map[string]CDPEvent // keyed by CDP sessionID so late A cannot evict static B
+	frameOrder   []string
+	notify       chan struct{}
+}
+
+func newCDPMailbox() *cdpMailbox {
+	return &cdpMailbox{
+		latestFrames: make(map[string]CDPEvent),
+		notify:       make(chan struct{}, 1),
+	}
+}
+
+func (m *cdpMailbox) signal() {
+	select {
+	case m.notify <- struct{}{}:
+	default:
+	}
+}
+
+func (m *cdpMailbox) hasMoreLocked() bool {
+	return len(m.control) > 0 || m.latestCursor != nil || len(m.frameOrder) > 0 || m.closed
+}
+
+func (m *cdpMailbox) push(ev CDPEvent) (droppedFrame *CDPEvent) {
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil
+	}
+	switch {
+	case ev.Frame != nil:
+		if prev, exists := m.latestFrames[ev.SessionID]; exists {
+			p := prev
+			droppedFrame = &p
+		} else {
+			m.frameOrder = append(m.frameOrder, ev.SessionID)
+		}
+		m.latestFrames[ev.SessionID] = ev
+	case ev.CursorShape != "":
+		e := ev
+		m.latestCursor = &e
+	default:
+		// Coalesce consecutive Loading-only chatter for the same session to bound control growth.
+		if ev.Loading != nil && ev.URL == "" && ev.Dialog == nil && ev.DetachedSessionID == "" && ev.DetachedTargetID == "" && ev.Closed == nil {
+			if n := len(m.control); n > 0 {
+				last := &m.control[n-1]
+				if last.SessionID == ev.SessionID && last.Loading != nil && last.URL == "" && last.Dialog == nil && last.DetachedSessionID == "" && last.DetachedTargetID == "" && last.Closed == nil {
+					last.Loading = ev.Loading
+					m.signal()
+					m.mu.Unlock()
+					return nil
+				}
+			}
+		}
+		m.control = append(m.control, ev)
+	}
+	m.signal()
+	m.mu.Unlock()
+	return droppedFrame
+}
+
+func (m *cdpMailbox) clearCursor(sessionID string) {
+	m.mu.Lock()
+	if m.latestCursor != nil && (sessionID == "" || m.latestCursor.SessionID == sessionID) {
+		m.latestCursor = nil
+	}
+	m.mu.Unlock()
+}
+
+// clearFrame drops any unconsumed screencast frame for sessionID so pre-navigation
+// frames cannot paint after a document change.
+func (m *cdpMailbox) clearFrame(sessionID string) *CDPEvent {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ev, exists := m.latestFrames[sessionID]
+	if !exists {
+		return nil
+	}
+	delete(m.latestFrames, sessionID)
+	for i, sid := range m.frameOrder {
+		if sid == sessionID {
+			m.frameOrder = append(m.frameOrder[:i], m.frameOrder[i+1:]...)
+			break
+		}
+	}
+	return &ev
+}
+
+func (m *cdpMailbox) close() {
+	m.mu.Lock()
+	m.closed = true
+	m.signal()
+	m.mu.Unlock()
+}
+
+// pop returns one event per call (control first, then cursor, then oldest-session frame)
+// and re-signals notify if more work or closure remains.
+func (m *cdpMailbox) pop() (ev CDPEvent, ok bool, closed bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.control) > 0 {
+		ev = m.control[0]
+		m.control = m.control[1:]
+		if len(m.control) == 0 {
+			m.control = nil
+		}
+		if m.hasMoreLocked() {
+			m.signal()
+		}
+		return ev, true, false
+	}
+	if m.latestCursor != nil {
+		ev = *m.latestCursor
+		m.latestCursor = nil
+		if m.hasMoreLocked() {
+			m.signal()
+		}
+		return ev, true, false
+	}
+	if len(m.frameOrder) > 0 {
+		sid := m.frameOrder[0]
+		m.frameOrder = m.frameOrder[1:]
+		if len(m.frameOrder) == 0 {
+			m.frameOrder = nil
+		}
+		ev = m.latestFrames[sid]
+		delete(m.latestFrames, sid)
+		if m.hasMoreLocked() {
+			m.signal()
+		}
+		return ev, true, false
+	}
+	return CDPEvent{}, false, m.closed
+}
+
 // CDPClient speaks Chrome DevTools Protocol over a WebSocket connection,
 // automatically attaching to the active page target when given a browser-level WS URL.
 type CDPClient struct {
@@ -99,15 +247,22 @@ type CDPClient struct {
 	pendingTargetID    string
 	pendingInvalidated bool
 
+	worldMu        sync.RWMutex
+	isolatedCtxID  map[string]int                // cdp sessionID -> isolated executionContextId
+	docGen         map[string]uint64             // cdp sessionID -> document generation (>=1 while active; 0 when retired)
+	docTokenCtx    map[string]context.Context    // cdp sessionID -> cancelled synchronously on bumpDocGen/retireSession
+	docTokenCancel map[string]context.CancelFunc // cdp sessionID -> cancel func for docTokenCtx
+	grabOwnerID    string                        // unique per-viewer DOM owner attribute for grab overlay cleanup
+	grabSession    string
+	grabCtxID      int
+
 	nextID atomic.Int64
 
 	writeMu   sync.Mutex
 	pendingMu sync.Mutex
 	pending   map[int64]*pendingCall
 
-	eventsMu     sync.RWMutex
-	eventsClosed bool
-	events       chan CDPEvent
+	mailbox *cdpMailbox
 
 	done chan struct{}
 	once sync.Once
@@ -158,11 +313,18 @@ func DialCDP(ctx context.Context, wsURL string, headers http.Header) (*CDPClient
 	}
 	conn.SetReadLimit(32 << 20) // 32 MiB for high-res screencast frames
 
+	var ownerBuf [6]byte
+	_, _ = rand.Read(ownerBuf[:])
 	c := &CDPClient{
-		conn:    conn,
-		pending: make(map[int64]*pendingCall),
-		events:  make(chan CDPEvent, 32),
-		done:    make(chan struct{}),
+		conn:           conn,
+		pending:        make(map[int64]*pendingCall),
+		isolatedCtxID:  make(map[string]int),
+		docGen:         make(map[string]uint64),
+		docTokenCtx:    make(map[string]context.Context),
+		docTokenCancel: make(map[string]context.CancelFunc),
+		grabOwnerID:    hex.EncodeToString(ownerBuf[:]),
+		mailbox:        newCDPMailbox(),
+		done:           make(chan struct{}),
 	}
 	go c.readLoop()
 
@@ -173,13 +335,20 @@ func DialCDP(ctx context.Context, wsURL string, headers http.Header) (*CDPClient
 	return c, nil
 }
 
-func (c *CDPClient) Events() <-chan CDPEvent {
-	return c.events
+// Notify returns a channel signaled whenever CDP events are ready or the stream closes.
+func (c *CDPClient) Notify() <-chan struct{} {
+	return c.mailbox.notify
+}
+
+// PopEvent drains the next queued CDP event (reliable control events before coalesced cursor/frame).
+func (c *CDPClient) PopEvent() (ev CDPEvent, ok bool, closed bool) {
+	return c.mailbox.pop()
 }
 
 func (c *CDPClient) Close() error {
 	var err error
 	c.once.Do(func() {
+		c.cancelAllDocTokens()
 		close(c.done)
 		err = c.conn.Close(websocket.StatusNormalClosure, "detach")
 	})
@@ -225,7 +394,7 @@ func (c *CDPClient) sessionSnapshot() (activeSess, activeTarget, pendingSess, pe
 // under sessionMu (the same lock held by CommitPreparedPage) so a close event can never
 // slip between pending invalidation and active promotion.
 // Session ID takes precedence when supplied; target ID is used only for target-only events.
-func (c *CDPClient) handleTargetLifecycle(detachedSess, detachedTarget string) bool {
+func (c *CDPClient) handleTargetLifecycle(detachedSess, detachedTarget string) (bool, []string) {
 	c.sessionMu.Lock()
 	defer c.sessionMu.Unlock()
 	match := func(sess, target string) bool {
@@ -234,10 +403,19 @@ func (c *CDPClient) handleTargetLifecycle(detachedSess, detachedTarget string) b
 		}
 		return target != "" && detachedTarget == target
 	}
+	var retired []string
 	if c.pendingSessionID != "" && match(c.pendingSessionID, c.pendingTargetID) {
 		c.pendingInvalidated = true
+		retired = append(retired, c.pendingSessionID)
 	}
-	return match(c.sessionID, c.targetID)
+	activeMatched := match(c.sessionID, c.targetID)
+	if activeMatched && c.sessionID != "" {
+		retired = append(retired, c.sessionID)
+	}
+	if detachedSess != "" && !activeMatched && (len(retired) == 0 || retired[0] != detachedSess) {
+		retired = append(retired, detachedSess)
+	}
+	return activeMatched, retired
 }
 
 // collectPageTargets returns candidate user page targets ordered with non-blank pages first,
@@ -374,6 +552,7 @@ func (c *CDPClient) PrepareNextPage(ctx context.Context) (*PreparedPage, error) 
 		_ = c.callBrowser(ctx, "Target.detachFromTarget", map[string]any{"sessionId": attached.SessionID}, nil)
 		return nil, fmt.Errorf("Page.enable on %s: %w", next.TargetID, err)
 	}
+	c.installCursorWatcher(ctx, attached.SessionID, next.TargetID)
 	return &PreparedPage{
 		SessionID: attached.SessionID,
 		TargetID:  next.TargetID,
@@ -389,6 +568,7 @@ func (c *CDPClient) AbortPreparedPage(ctx context.Context, p *PreparedPage) {
 		return
 	}
 	c.setPending("", "")
+	c.retireSession(p.SessionID)
 	_ = c.callBrowser(ctx, "Target.detachFromTarget", map[string]any{"sessionId": p.SessionID}, nil)
 }
 
@@ -417,6 +597,9 @@ func (c *CDPClient) CommitPreparedPage(ctx context.Context, p *PreparedPage) boo
 	c.sessionMu.Unlock()
 
 	if prevSessionID != "" && prevSessionID != p.SessionID {
+		c.worldMu.Lock()
+		delete(c.isolatedCtxID, prevSessionID)
+		c.worldMu.Unlock()
 		_ = c.call(ctx, prevSessionID, "Page.stopScreencast", nil, nil)
 		_ = c.callBrowser(ctx, "Target.detachFromTarget", map[string]any{"sessionId": prevSessionID}, nil)
 	}
@@ -519,7 +702,310 @@ func (c *CDPClient) attachPage(ctx context.Context, excludeID string, probeVisib
 	if err := c.callPage(ctx, "Page.enable", nil, nil); err != nil {
 		return fmt.Errorf("Page.enable: %w", err)
 	}
+	sid, tid := c.CurrentSession()
+	c.installCursorWatcher(ctx, sid, tid)
 	return nil
+}
+
+// ensureIsolatedWorld creates (or refreshes) the private execution world for frameID
+// so untrusted page scripts cannot invoke our CDP bindings. Returns 0 when unsupported.
+func (c *CDPClient) ensureIsolatedWorld(ctx context.Context, sessionID, frameID string) int {
+	if frameID == "" {
+		return 0
+	}
+	var res struct {
+		ExecutionContextID int `json:"executionContextId"`
+	}
+	if err := c.call(ctx, sessionID, "Page.createIsolatedWorld", map[string]any{
+		"frameId":             frameID,
+		"worldName":           isolatedWorldName,
+		"grantUniveralAccess": false,
+	}, &res); err != nil || res.ExecutionContextID <= 0 {
+		return 0
+	}
+	c.worldMu.Lock()
+	if c.isolatedCtxID == nil {
+		c.isolatedCtxID = make(map[string]int)
+	}
+	c.isolatedCtxID[sessionID] = res.ExecutionContextID
+	c.worldMu.Unlock()
+	return res.ExecutionContextID
+}
+
+// installCursorWatcher sets up the best-effort OSC 22 cursor binding and watcher on sessionID.
+// Failures are ignored because mock servers or restricted pages may not expose Runtime.*.
+func (c *CDPClient) installCursorWatcher(ctx context.Context, sessionID, frameID string) {
+	_ = c.call(ctx, sessionID, "Runtime.enable", nil, nil)
+	_ = c.call(ctx, sessionID, "Runtime.addBinding", map[string]any{
+		"name":                 cursorBindingName,
+		"executionContextName": isolatedWorldName,
+	}, nil)
+	_ = c.call(ctx, sessionID, "Page.addScriptToEvaluateOnNewDocument", map[string]any{
+		"source":    cursorWatcherScript,
+		"worldName": isolatedWorldName,
+	}, nil)
+	ctxID := c.ensureIsolatedWorld(ctx, sessionID, frameID)
+	if ctxID <= 0 {
+		return
+	}
+	_ = c.call(ctx, sessionID, "Runtime.evaluate", map[string]any{
+		"expression": buildGrabCancelScript(c.grabOwnerID) + ";" + cursorWatcherScript,
+		"contextId":  ctxID,
+	}, nil)
+}
+
+// DocGen returns the current document generation for sessionID (>=1 for tracked live
+// documents; 0 once retired or untracked).
+func (c *CDPClient) DocGen(sessionID string) uint64 {
+	c.worldMu.RLock()
+	defer c.worldMu.RUnlock()
+	return c.docGen[sessionID]
+}
+
+// ensureDocGenLocked guarantees a live session starts at generation >= 1 so 0 uniquely
+// denotes a retired/untracked session.
+func (c *CDPClient) ensureDocGenLocked(sessionID string) uint64 {
+	if c.docGen == nil {
+		c.docGen = make(map[string]uint64)
+	}
+	if c.docGen[sessionID] == 0 {
+		c.docGen[sessionID] = 1
+	}
+	return c.docGen[sessionID]
+}
+
+// liveDocState returns the active document generation (>=1) and its cancellation token
+// for sessionID, or ok=false if sessionID has no live document (untracked or retired).
+func (c *CDPClient) liveDocState(sessionID string) (uint64, context.Context, bool) {
+	c.worldMu.Lock()
+	defer c.worldMu.Unlock()
+	gen := c.docGen[sessionID]
+	if gen == 0 {
+		return 0, nil, false
+	}
+	if c.docTokenCtx == nil {
+		c.docTokenCtx = make(map[string]context.Context)
+		c.docTokenCancel = make(map[string]context.CancelFunc)
+	}
+	ctx := c.docTokenCtx[sessionID]
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(context.Background())
+		c.docTokenCtx[sessionID] = ctx
+		c.docTokenCancel[sessionID] = cancel
+	}
+	return gen, ctx, true
+}
+
+func (c *CDPClient) bumpDocGen(sessionID string) {
+	c.worldMu.Lock()
+	c.ensureDocGenLocked(sessionID)
+	c.docGen[sessionID]++
+	if cancel := c.docTokenCancel[sessionID]; cancel != nil {
+		cancel()
+		delete(c.docTokenCancel, sessionID)
+		delete(c.docTokenCtx, sessionID)
+	}
+	if c.grabSession == sessionID {
+		c.grabSession = ""
+		c.grabCtxID = 0
+	}
+	c.worldMu.Unlock()
+}
+
+// retireSession cancels any live document token and removes all per-session state so
+// detached or aborted probe sessions never retain map entries and DocGen returns 0.
+func (c *CDPClient) retireSession(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	c.worldMu.Lock()
+	if cancel := c.docTokenCancel[sessionID]; cancel != nil {
+		cancel()
+	}
+	delete(c.docTokenCancel, sessionID)
+	delete(c.docTokenCtx, sessionID)
+	delete(c.isolatedCtxID, sessionID)
+	delete(c.docGen, sessionID)
+	if c.grabSession == sessionID {
+		c.grabSession = ""
+		c.grabCtxID = 0
+	}
+	c.worldMu.Unlock()
+}
+
+func (c *CDPClient) cancelAllDocTokens() {
+	c.worldMu.Lock()
+	for sid, cancel := range c.docTokenCancel {
+		if cancel != nil {
+			cancel()
+		}
+		delete(c.docTokenCancel, sid)
+		delete(c.docTokenCtx, sid)
+	}
+	for sid := range c.docGen {
+		delete(c.docGen, sid)
+	}
+	c.grabSession = ""
+	c.grabCtxID = 0
+	c.worldMu.Unlock()
+}
+
+func (c *CDPClient) dropPendingFrame(sessionID string) {
+	if c.mailbox == nil {
+		return
+	}
+	if dropped := c.mailbox.clearFrame(sessionID); dropped != nil && dropped.Frame != nil {
+		go func(cdpSess string, fid int) {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_ = c.AckScreencastFrameOn(ctx, cdpSess, fid)
+		}(dropped.SessionID, dropped.Frame.SessionID)
+	}
+}
+
+// StartGrab installs the highlight/pick helpers in a private isolated world (fail-closed)
+// and returns the pinned CDP session ID, document generation, and document-lifetime context.
+func (c *CDPClient) StartGrab(ctx context.Context) (sessionID string, docGen uint64, docCtx context.Context, err error) {
+	sid, tid := c.CurrentSession()
+	// Pin the live document generation/token BEFORE any RPC so a detach or navigation
+	// arriving mid-RPC prevents publishing stale grab state or recreating a retired docGen.
+	gen, dctx, ok := c.liveDocState(sid)
+	if !ok {
+		return "", 0, nil, errors.New("no live document generation for element picker")
+	}
+
+	_ = c.call(ctx, sid, "Runtime.enable", nil, nil)
+	ctxID := c.ensureIsolatedWorld(ctx, sid, tid)
+	if ctxID <= 0 {
+		return "", 0, nil, errors.New("could not create isolated world for element picker")
+	}
+
+	var res struct {
+		Result struct {
+			Value any `json:"value"`
+		} `json:"result"`
+		ExceptionDetails *struct {
+			Text string `json:"text"`
+		} `json:"exceptionDetails"`
+	}
+	if err := c.call(ctx, sid, "Runtime.evaluate", map[string]any{
+		"expression":    buildGrabInstallScript(c.grabOwnerID),
+		"contextId":     ctxID,
+		"returnByValue": true,
+	}, &res); err != nil {
+		return "", 0, nil, err
+	}
+	if res.ExceptionDetails != nil {
+		return "", 0, nil, fmt.Errorf("grab overlay failed: %s", res.ExceptionDetails.Text)
+	}
+	if val, ok := res.Result.Value.(string); !ok || val != "active" {
+		return "", 0, nil, fmt.Errorf("grab overlay did not activate: %v", res.Result.Value)
+	}
+	c.worldMu.Lock()
+	if c.docGen[sid] != gen || c.docTokenCtx[sid] != dctx || dctx.Err() != nil {
+		c.worldMu.Unlock()
+		return "", 0, nil, errors.New("document changed while starting element picker")
+	}
+	c.grabSession = sid
+	c.grabCtxID = ctxID
+	c.worldMu.Unlock()
+	return sid, gen, dctx, nil
+}
+
+// HoverGrab updates the highlight box inside the isolated world without dispatching any
+// real mouse events to the page.
+func (c *CDPClient) HoverGrab(ctx context.Context, x, y float64) error {
+	c.worldMu.RLock()
+	sid := c.grabSession
+	ctxID := c.grabCtxID
+	c.worldMu.RUnlock()
+	if sid == "" || ctxID <= 0 {
+		return nil
+	}
+	return c.send(ctx, sid, "Runtime.evaluate", map[string]any{
+		"expression": buildGrabHoverScript(c.grabOwnerID, x, y),
+		"contextId":  ctxID,
+	})
+}
+
+// PickGrab hit-tests (x, y) inside the isolated world, tears down the highlight box
+// synchronously, and returns the redacted GrabbedElement without clicking the page.
+func (c *CDPClient) PickGrab(ctx context.Context, x, y float64) (GrabbedElement, bool, error) {
+	c.worldMu.Lock()
+	sid := c.grabSession
+	ctxID := c.grabCtxID
+	c.grabSession = ""
+	c.grabCtxID = 0
+	c.worldMu.Unlock()
+	if sid == "" || ctxID <= 0 {
+		return GrabbedElement{}, false, nil
+	}
+	var res struct {
+		Result struct {
+			Value any `json:"value"`
+		} `json:"result"`
+		ExceptionDetails *struct {
+			Text string `json:"text"`
+		} `json:"exceptionDetails"`
+	}
+	if err := c.call(ctx, sid, "Runtime.evaluate", map[string]any{
+		"expression":    buildGrabPickScript(c.grabOwnerID, x, y),
+		"contextId":     ctxID,
+		"returnByValue": true,
+	}, &res); err != nil {
+		return GrabbedElement{}, false, err
+	}
+	if res.ExceptionDetails != nil {
+		return GrabbedElement{}, false, fmt.Errorf("grab pick failed: %s", res.ExceptionDetails.Text)
+	}
+	raw, _ := res.Result.Value.(string)
+	el, ok := parseGrabbedElement(raw)
+	return el, ok, nil
+}
+
+// CancelGrab tears down the highlight overlay on its pinned isolated world.
+func (c *CDPClient) CancelGrab(ctx context.Context) error {
+	c.worldMu.Lock()
+	sid := c.grabSession
+	ctxID := c.grabCtxID
+	c.grabSession = ""
+	c.grabCtxID = 0
+	c.worldMu.Unlock()
+	if sid == "" || ctxID <= 0 {
+		return nil
+	}
+	return c.call(ctx, sid, "Runtime.evaluate", map[string]any{
+		"expression": buildGrabCancelScript(c.grabOwnerID),
+		"contextId":  ctxID,
+	}, nil)
+}
+
+// CaptureScreenshotClipOn captures a cropped PNG screenshot from the pinned CDP sessionID.
+func (c *CDPClient) CaptureScreenshotClipOn(ctx context.Context, sessionID string, x, y, w, h float64) ([]byte, error) {
+	var res struct {
+		Data string `json:"data"`
+	}
+	if err := c.call(ctx, sessionID, "Page.captureScreenshot", map[string]any{
+		"format": "png",
+		"clip": map[string]any{
+			"x":      x,
+			"y":      y,
+			"width":  w,
+			"height": h,
+			"scale":  1,
+		},
+	}, &res); err != nil {
+		return nil, err
+	}
+	return base64.StdEncoding.DecodeString(res.Data)
+}
+
+// SetPageScaleFactorOn updates browser zoom on the pinned CDP sessionID.
+func (c *CDPClient) SetPageScaleFactorOn(ctx context.Context, sessionID string, scale float64) error {
+	return c.call(ctx, sessionID, "Emulation.setPageScaleFactor", map[string]any{
+		"pageScaleFactor": scale,
+	}, nil)
 }
 
 func (c *CDPClient) StartScreencast(ctx context.Context, quality, maxW, maxH int) error {
@@ -749,6 +1235,10 @@ func (c *CDPClient) call(ctx context.Context, sessionID, method string, params a
 
 func (c *CDPClient) readLoop() {
 	defer func() {
+		// Retire all document tokens BEFORE waking pending calls or publishing Closed so
+		// no in-flight capture/delivery can fall back after remote EOF.
+		c.cancelAllDocTokens()
+
 		c.pendingMu.Lock()
 		for id, pc := range c.pending {
 			close(pc.ch)
@@ -756,15 +1246,13 @@ func (c *CDPClient) readLoop() {
 		}
 		c.pendingMu.Unlock()
 
-		c.eventsMu.Lock()
-		c.eventsClosed = true
-		close(c.events)
-		c.eventsMu.Unlock()
+		c.mailbox.close()
 	}()
 
 	for {
 		_, data, err := c.conn.Read(context.Background())
 		if err != nil {
+			c.cancelAllDocTokens()
 			select {
 			case <-c.done:
 			default:
@@ -799,7 +1287,12 @@ func (c *CDPClient) handleEvent(env cdpEnvelope) {
 			TargetID  string `json:"targetId"`
 		}
 		if err := json.Unmarshal(env.Params, &p); err == nil {
-			if c.handleTargetLifecycle(p.SessionID, p.TargetID) {
+			activeMatched, retired := c.handleTargetLifecycle(p.SessionID, p.TargetID)
+			for _, sid := range retired {
+				c.retireSession(sid)
+				c.dropPendingFrame(sid)
+			}
+			if activeMatched {
 				c.emit(CDPEvent{DetachedSessionID: p.SessionID, DetachedTargetID: p.TargetID})
 			}
 		}
@@ -809,7 +1302,12 @@ func (c *CDPClient) handleEvent(env cdpEnvelope) {
 			TargetID string `json:"targetId"`
 		}
 		if err := json.Unmarshal(env.Params, &p); err == nil {
-			if c.handleTargetLifecycle("", p.TargetID) {
+			activeMatched, retired := c.handleTargetLifecycle("", p.TargetID)
+			for _, sid := range retired {
+				c.retireSession(sid)
+				c.dropPendingFrame(sid)
+			}
+			if activeMatched {
 				c.emit(CDPEvent{DetachedTargetID: p.TargetID})
 			}
 		}
@@ -840,8 +1338,12 @@ func (c *CDPClient) handleEvent(env cdpEnvelope) {
 		if err != nil {
 			return
 		}
+		c.worldMu.Lock()
+		frameDocGen := c.ensureDocGenLocked(evSession)
+		c.worldMu.Unlock()
 		c.emit(CDPEvent{
 			SessionID: evSession,
+			DocGen:    frameDocGen,
 			Frame: &ScreencastFrame{
 				Data:      raw,
 				Metadata:  p.Metadata,
@@ -856,8 +1358,13 @@ func (c *CDPClient) handleEvent(env cdpEnvelope) {
 			} `json:"frame"`
 		}
 		if err := json.Unmarshal(env.Params, &p); err == nil && p.Frame.ParentID == "" && p.Frame.URL != "" {
+			c.bumpDocGen(evSession)
+			c.dropPendingFrame(evSession)
+			if c.mailbox != nil {
+				c.mailbox.clearCursor(evSession)
+			}
 			loading := true
-			c.emit(CDPEvent{SessionID: evSession, URL: p.Frame.URL, Loading: &loading})
+			c.emit(CDPEvent{SessionID: evSession, URL: p.Frame.URL, Navigated: true, Loading: &loading})
 		}
 	case "Page.frameStartedLoading", "Page.frameStoppedLoading":
 		// Only the main frame drives loading state; a page target's main frame ID is its target ID,
@@ -886,39 +1393,82 @@ func (c *CDPClient) handleEvent(env cdpEnvelope) {
 		if err := json.Unmarshal(env.Params, &p); err == nil {
 			c.emit(CDPEvent{SessionID: evSession, Dialog: &DialogEvent{Type: p.Type, Message: p.Message}})
 		}
+	case "Runtime.executionContextCreated":
+		var p struct {
+			Context struct {
+				ID      int    `json:"id"`
+				Name    string `json:"name"`
+				AuxData struct {
+					IsDefault bool   `json:"isDefault"`
+					FrameID   string `json:"frameId"`
+				} `json:"auxData"`
+			} `json:"context"`
+		}
+		if err := json.Unmarshal(env.Params, &p); err == nil && !p.Context.AuxData.IsDefault && p.Context.Name == isolatedWorldName && p.Context.ID > 0 {
+			evTarget := activeTarget
+			if evSession != "" && evSession == pendingSession {
+				evTarget = pendingTarget
+			}
+			if evTarget == "" || p.Context.AuxData.FrameID == "" || p.Context.AuxData.FrameID == evTarget {
+				c.worldMu.Lock()
+				if c.isolatedCtxID == nil {
+					c.isolatedCtxID = make(map[string]int)
+				}
+				c.isolatedCtxID[evSession] = p.Context.ID
+				c.worldMu.Unlock()
+			}
+		}
+	case "Runtime.executionContextDestroyed":
+		var p struct {
+			ExecutionContextID int `json:"executionContextId"`
+		}
+		if err := json.Unmarshal(env.Params, &p); err == nil && p.ExecutionContextID > 0 {
+			c.worldMu.Lock()
+			matched := c.isolatedCtxID[evSession] == p.ExecutionContextID
+			if matched {
+				delete(c.isolatedCtxID, evSession)
+				if c.mailbox != nil {
+					c.mailbox.clearCursor(evSession)
+				}
+			}
+			c.worldMu.Unlock()
+			if matched {
+				c.bumpDocGen(evSession)
+			}
+		}
+	case "Runtime.executionContextsCleared":
+		c.bumpDocGen(evSession)
+		c.dropPendingFrame(evSession)
+		c.worldMu.Lock()
+		delete(c.isolatedCtxID, evSession)
+		c.worldMu.Unlock()
+		if c.mailbox != nil {
+			c.mailbox.clearCursor(evSession)
+		}
+	case "Runtime.bindingCalled":
+		call, ok := decodeBindingCall(env.Params)
+		if !ok || call.Name != cursorBindingName {
+			return
+		}
+		c.worldMu.RLock()
+		expectedCtx := c.isolatedCtxID[evSession]
+		c.worldMu.RUnlock()
+		if expectedCtx <= 0 || call.ExecutionContextID != expectedCtx {
+			return
+		}
+		c.emit(CDPEvent{SessionID: evSession, CursorShape: NormalizeCursorShape(call.Payload)})
 	}
 }
 
 func (c *CDPClient) emit(ev CDPEvent) {
-	c.eventsMu.RLock()
-	defer c.eventsMu.RUnlock()
-	if c.eventsClosed {
+	if c.mailbox == nil {
 		return
 	}
-	select {
-	case c.events <- ev:
-	default:
-		if ev.Frame != nil {
-			select {
-			case dropped := <-c.events:
-				if dropped.Frame != nil {
-					go func(cdpSess string, fid int) {
-						ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-						defer cancel()
-						_ = c.AckScreencastFrameOn(ctx, cdpSess, fid)
-					}(dropped.SessionID, dropped.Frame.SessionID)
-				}
-			default:
-			}
-			select {
-			case c.events <- ev:
-			default:
-				go func(cdpSess string, fid int) {
-					ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-					defer cancel()
-					_ = c.AckScreencastFrameOn(ctx, cdpSess, fid)
-				}(ev.SessionID, ev.Frame.SessionID)
-			}
-		}
+	if dropped := c.mailbox.push(ev); dropped != nil && dropped.Frame != nil {
+		go func(cdpSess string, fid int) {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_ = c.AckScreencastFrameOn(ctx, cdpSess, fid)
+		}(dropped.SessionID, dropped.Frame.SessionID)
 	}
 }

@@ -3,10 +3,13 @@
 package browserview
 
 import (
+	"os"
 	"time"
 
 	"golang.org/x/term"
 )
+
+func verifyDirOwnership(os.FileInfo) error { return nil }
 
 func queryTermSize(fd int) TermSize {
 	cols, rows, err := term.GetSize(fd)
