@@ -37,7 +37,8 @@ const (
 // The overlay is styled through CSSOM only, so it works under a strict
 // Content-Security-Policy. The selected message is held back until the page has
 // repainted without the overlay, so a screenshot taken on receipt does not include it.
-// Elements inside iframes are not reachable; the iframe itself is picked instead.
+// Pointer events over an iframe go to its own document, so iframe content cannot be
+// picked.
 const GrabOverlayScript = `(() => {
   const BINDING = "` + GrabBindingName + `";
   const TEARDOWN = "` + grabTeardownName + `";
