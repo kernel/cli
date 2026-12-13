@@ -321,3 +321,65 @@ func TestURLEditModeEndsOnDisconnect(t *testing.T) {
 	// Ctrl+] q must detach instead of being typed into the URL bar.
 	h.quit(t)
 }
+
+func TestBackForwardCacheRestoreDoesNotStickLoading(t *testing.T) {
+	c := &CDPClient{mailbox: newCDPMailbox(), done: make(chan struct{})}
+	c.setSession("s1", "main-target")
+	raw := func(v any) json.RawMessage {
+		b, _ := json.Marshal(v)
+		return b
+	}
+	// Chrome's real order for a bfcache restore: started, stopped, then frameNavigated (no load event).
+	c.handleEvent(cdpEnvelope{Method: "Page.frameStartedLoading", SessionID: "s1", Params: raw(map[string]any{"frameId": "main-target"})})
+	c.handleEvent(cdpEnvelope{Method: "Page.frameStoppedLoading", SessionID: "s1", Params: raw(map[string]any{"frameId": "main-target"})})
+	c.handleEvent(cdpEnvelope{Method: "Page.frameNavigated", SessionID: "s1", Params: raw(map[string]any{
+		"frame": map[string]any{"id": "main-target", "url": "https://example.com/"},
+		"type":  "BackForwardCacheRestore",
+	})})
+
+	var last *bool
+	var sawURL bool
+	for {
+		ev, ok, _ := c.PopEvent()
+		if !ok {
+			break
+		}
+		if ev.Loading != nil {
+			last = ev.Loading
+		}
+		if ev.URL == "https://example.com/" {
+			sawURL = true
+		}
+	}
+	require.True(t, sawURL, "restore must still report the URL")
+	require.NotNil(t, last)
+	assert.False(t, *last, "loading must end false after a bfcache restore")
+}
+
+func TestPageLoadWhilePausedKeepsPausedStatus(t *testing.T) {
+	srv := newFlakyCDPServer(t, 0)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	h := runViewer(t, ctx, srv.wsURL(), nil)
+	require.Eventually(t, func() bool { return srv.screencasts.Load() >= 1 }, 2*time.Second, 10*time.Millisecond)
+
+	_, err := h.inW.Write([]byte{0x1d, 'p'})
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return strings.Contains(h.out.String(), "| paused |") }, 2*time.Second, 10*time.Millisecond)
+
+	idleBefore := strings.Count(h.out.String(), "\x1b]7501;state=idle")
+	for _, method := range []string{"Page.frameStartedLoading", "Page.frameStoppedLoading"} {
+		ev, _ := json.Marshal(map[string]any{"method": method, "sessionId": "s1", "params": map[string]any{"frameId": "t1"}})
+		srv.push <- ev
+	}
+	// Rex still learns the page settled (started/stopped may be coalesced into the final state)...
+	require.Eventually(t, func() bool {
+		out := h.out.String()
+		return strings.Count(out, "\x1b]7501;state=idle") > idleBefore && lastOSC7501State(out) == "idle"
+	}, 3*time.Second, 10*time.Millisecond)
+	// ...but the status bar keeps saying paused.
+	out := h.out.String()
+	assert.Greater(t, strings.LastIndex(out, "| paused |"), strings.LastIndex(out, "| live |"))
+	assert.Greater(t, strings.LastIndex(out, "| paused |"), strings.LastIndex(out, "| loading |"))
+	h.quit(t)
+}

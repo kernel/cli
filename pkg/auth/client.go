@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
+	"sync"
 
 	kernel "github.com/kernel/kernel-go-sdk"
 	"github.com/kernel/kernel-go-sdk/lib/credentials"
@@ -82,8 +84,14 @@ func GetAuthenticatedClient(opts ...option.RequestOption) (*kernel.Client, error
 			tokens = refreshed
 		}
 
-		// Use JWT token for authentication via Authorization header
-		authOpts := append(opts, option.WithHeader("Authorization", "Bearer "+tokens.AccessToken))
+		// Authenticate each request with the current saved access token, refreshing it when it
+		// expires, so long-running commands (e.g. `kernel browsers attach`) keep working past the
+		// access token's short lifetime instead of failing every later request with 401.
+		login := &savedLogin{tokens: tokens}
+		authOpts := append(opts,
+			option.WithHeader("Authorization", savedLoginPlaceholder),
+			option.WithMiddleware(login.middleware),
+		)
 		client := kernel.NewClient(authOpts...)
 		return &client, nil
 	}
@@ -145,4 +153,44 @@ func forgetRefreshToken(rejected string) {
 	if err := saveTokens(current); err != nil {
 		pterm.Warning.Printf("Failed to save credentials: %v\n", err)
 	}
+}
+
+// savedLoginPlaceholder is the Authorization header requests start with when
+// authenticating with the saved login. savedLogin.middleware replaces it with
+// the current access token; requests that set their own Authorization keep it.
+const savedLoginPlaceholder = "Bearer saved-login"
+
+// savedLogin authenticates requests with the login saved by "kernel login",
+// refreshing the access token whenever it expires during the process's life.
+type savedLogin struct {
+	mu     sync.Mutex
+	tokens *TokenStorage
+}
+
+// current returns a usable access token, refreshing the saved login first when
+// the one in hand has expired. Another process may already have refreshed it.
+func (s *savedLogin) current(ctx context.Context) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.tokens.IsExpired() {
+		return s.tokens.AccessToken, nil
+	}
+	refreshed, err := refreshStoredTokens(ctx)
+	if err != nil {
+		return "", err
+	}
+	s.tokens = refreshed
+	return refreshed.AccessToken, nil
+}
+
+func (s *savedLogin) middleware(req *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+	if req.Header.Get("Authorization") != savedLoginPlaceholder {
+		return next(req)
+	}
+	token, err := s.current(req.Context())
+	if err != nil {
+		return unauthenticated(req, err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	return next(req)
 }

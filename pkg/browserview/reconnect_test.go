@@ -25,6 +25,8 @@ type flakyCDPServer struct {
 	screencasts atomic.Int32
 	// dropNow closes the current connection on demand (in addition to dropConns).
 	dropNow chan struct{}
+	// push sends raw CDP event JSON to the current connection.
+	push chan []byte
 	// layout is the page size Page.getLayoutMetrics reports.
 	layoutMu sync.Mutex
 	layoutW  int
@@ -54,7 +56,7 @@ func (f *flakyCDPServer) sawMethod(m string) bool {
 func newFlakyCDPServer(t *testing.T, dropConns int32) *flakyCDPServer {
 	t.Helper()
 	b64Frame := base64.StdEncoding.EncodeToString(makeTestJPEG(t, 80, 48))
-	f := &flakyCDPServer{dropNow: make(chan struct{}, 1), layoutW: 800, layoutH: 480}
+	f := &flakyCDPServer{dropNow: make(chan struct{}, 1), push: make(chan []byte, 8), layoutW: 800, layoutH: 480}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		connN := f.conns.Add(1)
 		conn, err := websocket.Accept(w, r, nil)
@@ -65,10 +67,16 @@ func newFlakyCDPServer(t *testing.T, dropConns int32) *flakyCDPServer {
 		connCtx, connCancel := context.WithCancel(r.Context())
 		defer connCancel()
 		go func() {
-			select {
-			case <-f.dropNow:
-				_ = conn.Close(websocket.StatusGoingAway, "control surfaces disabled")
-			case <-connCtx.Done():
+			for {
+				select {
+				case <-f.dropNow:
+					_ = conn.Close(websocket.StatusGoingAway, "control surfaces disabled")
+					return
+				case msg := <-f.push:
+					_ = conn.Write(connCtx, websocket.MessageText, msg)
+				case <-connCtx.Done():
+					return
+				}
 			}
 		}()
 		for {

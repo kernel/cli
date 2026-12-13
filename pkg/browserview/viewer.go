@@ -2226,15 +2226,21 @@ func (v *viewer) handleCDPEvent(ev CDPEvent) (bool, error) {
 
 	if ev.Loading != nil {
 		v.isLoading = *ev.Loading
+		// While paused the stream stays stopped, so keep "paused" in the status bar; Rex still
+		// gets the page's working/idle state.
 		if v.isLoading {
-			v.statusText = "loading"
+			if !v.paused {
+				v.statusText = "loading"
+			}
 			v.writeOSC(EncodeOSC7501(StatusReport{
 				State:    StateWorking,
 				Progress: -1,
 				Msg:      "Loading " + v.currentURL,
 			}))
 		} else {
-			v.statusText = "live"
+			if !v.paused {
+				v.statusText = "live"
+			}
 			v.writeOSC(EncodeOSC7501(StatusReport{
 				State:    StateIdle,
 				Progress: -1,

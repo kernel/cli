@@ -1356,12 +1356,19 @@ func (c *CDPClient) handleEvent(env cdpEnvelope) {
 				ParentID string `json:"parentId"`
 				URL      string `json:"url"`
 			} `json:"frame"`
+			Type string `json:"type"`
 		}
 		if err := json.Unmarshal(env.Params, &p); err == nil && p.Frame.ParentID == "" && p.Frame.URL != "" {
 			c.bumpDocGen(evSession)
 			c.dropPendingFrame(evSession)
 			if c.mailbox != nil {
 				c.mailbox.clearCursor(evSession)
+			}
+			// A back/forward-cache restore reports frameNavigated after frameStoppedLoading and
+			// never fires a load event, so marking it loading would stick until the next navigation.
+			if p.Type == "BackForwardCacheRestore" {
+				c.emit(CDPEvent{SessionID: evSession, URL: p.Frame.URL, Navigated: true})
+				break
 			}
 			loading := true
 			c.emit(CDPEvent{SessionID: evSession, URL: p.Frame.URL, Navigated: true, Loading: &loading})
