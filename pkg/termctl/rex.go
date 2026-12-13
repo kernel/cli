@@ -191,6 +191,9 @@ func (t *rexTerminal) Split(ctx context.Context, from Pane, opts SplitOptions) (
 		return "", fmt.Errorf("%w: resizing a Rex split requires REX_SESSION", ErrUnsupported)
 	}
 	args := []string{"split", "--block", from.ID, "--split", rexSplitSides[opts.Direction]}
+	if opts.Label != "" {
+		args = append(args, "--label", opts.Label)
+	}
 	if len(opts.Command) > 0 {
 		args = append(append(args, "--"), opts.Command...)
 	}

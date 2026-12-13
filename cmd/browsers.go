@@ -4172,7 +4172,8 @@ func runBrowsersCreate(cmd *cobra.Command, args []string) error {
 			return nil
 		}
 		if splitRequested {
-			_, newPaneID, serr := openTerminalSplit(cmd.Context(), splitTerm, *splitPane, splitDir, splitRatio, buildSplitAttachArgv(cmd, resp.SessionID))
+			label := kernelPaneLabel(resp.SessionID, "", "")
+			_, newPaneID, serr := openTerminalSplit(cmd.Context(), splitTerm, *splitPane, splitDir, splitRatio, label, buildSplitAttachArgv(cmd, resp.SessionID))
 			if serr != nil {
 				if newPaneID == "" {
 					cleanCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -4257,7 +4258,8 @@ func runBrowsersCreate(cmd *cobra.Command, args []string) error {
 		return b.Create(cmd.Context(), in)
 	}
 	in.OnCreated = func(sessionID string) (bool, error) {
-		_, newPaneID, serr := openTerminalSplit(cmd.Context(), splitTerm, *splitPane, splitDir, splitRatio, buildSplitAttachArgv(cmd, sessionID))
+		label := kernelPaneLabel(sessionID, in.Name, in.StartURL)
+		_, newPaneID, serr := openTerminalSplit(cmd.Context(), splitTerm, *splitPane, splitDir, splitRatio, label, buildSplitAttachArgv(cmd, sessionID))
 		if serr != nil {
 			return newPaneID == "", serr
 		}

@@ -283,3 +283,18 @@ func TestWeztermAndGhosttyGuards(t *testing.T) {
 	_, err = g.AdjacentPanes(context.Background(), Pane{ID: "t1", Tab: "w:t"})
 	assert.ErrorIs(t, err, ErrUnsupported)
 }
+
+func TestRexSplitPassesLabel(t *testing.T) {
+	env := envOf(map[string]string{"REX_BIN_DIR": "/opt/rex/bin", "REX_BLOCK": "block:self"})
+	bin := filepath.Join("/opt/rex/bin", "rex")
+	runner := newScriptedRunner(map[string]string{
+		bin + " split --block block:self --split below --label example.com [kernel:abc] -- kernel browsers attach abc": "block:new\n",
+	})
+	created, err := Detect(env, runner).Split(context.Background(), Pane{ID: "block:self", Tab: "win:1"}, SplitOptions{
+		Direction: SplitDown,
+		Command:   []string{"kernel", "browsers", "attach", "abc"},
+		Label:     "example.com [kernel:abc]",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "block:new", created)
+}

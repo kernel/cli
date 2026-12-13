@@ -89,6 +89,8 @@ type SplitOptions struct {
 	Direction SplitDirection
 	Ratio     float64
 	Command   []string
+	// Label names the new pane where the terminal supports it (Rex block labels).
+	Label string
 }
 
 func (o SplitOptions) sized() bool {

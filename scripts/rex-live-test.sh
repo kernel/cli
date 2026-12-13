@@ -62,6 +62,7 @@ sessions+=("$A")
 wait_for 30 has_new_block "$before"
 BA=$(new_block "$before"); blocks+=("$BA")
 check "viewer pane opened" test -n "$BA"
+check "create --split pane is labeled for the Rex actions" bash -c 'rex block ls | grep "$1" | grep -q "httpbin.org \[kernel:$2\]"' _ "$BA" "$A"
 check "viewer goes live" wait_for 30 status_has "$BA" '| live |'
 
 echo "== URL bar (Ctrl+] l), typing, paste, pixel-accurate mouse"
@@ -116,11 +117,12 @@ before=$(blocks_now)
 wait_for 20 has_new_block "$before"
 BZ=$(new_block "$before"); blocks+=("$BZ")
 check "zero-Lua attach --split down --split-ratio 0.4" test -n "$BZ"
+check "attach --split pane is labeled for the Rex actions" bash -c 'rex block ls | grep "$1" | grep -q "\[kernel:$2\]"' _ "$BZ" "$B"
 focused=$("$REX" do kernel_attach session_id="$B" --json --timeout 60s 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("focused_existing"))')
 check "kernel_attach focuses the existing pane" test "$focused" = True
-"$REX" do kernel_delete session_id="$B" --json --timeout 60s >/dev/null 2>&1
-check "kernel_delete closes the labeled pane" wait_for 10 block_gone "$BB"
-check "unlabeled viewer exits once the session is gone" wait_for 20 block_gone "$BZ"
+closed=$("$REX" do kernel_delete session_id="$B" --json --timeout 60s 2>/dev/null | python3 -c 'import json,sys; print(len(json.load(sys.stdin).get("closed_blocks", [])))')
+check "kernel_delete closes both the Lua and --split panes ($closed closed)" test "$closed" = 2
+check "no viewer pane left for the deleted session" wait_for 20 bash -c '! rex block ls | grep -qE "$1|$2"' _ "$BB" "$BZ"
 
 echo "== element grab (Ctrl+] g) into an isolated fake agent"
 mkdir -p "$tmpdir/decoy"; printf '#!/bin/bash\nstty raw -echo\ncat > %s\n' "$tmpdir/received" >"$tmpdir/decoy/claude"; chmod +x "$tmpdir/decoy/claude"

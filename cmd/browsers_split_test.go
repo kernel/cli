@@ -61,14 +61,14 @@ func TestLaunchInTerminalSplit(t *testing.T) {
 	stub := &stubSplitTerminal{current: &termctl.Pane{ID: "pane-1", Tab: "tab-1"}, created: "pane-2"}
 	useSplitTerminal(t, stub)
 
-	name, id, err := LaunchInTerminalSplit(context.Background(), termctl.SplitRight, 0.4, argv)
+	name, id, err := LaunchInTerminalSplit(context.Background(), termctl.SplitRight, 0.4, "", argv)
 	require.NoError(t, err)
 	assert.Equal(t, "stubterm", name)
 	assert.Equal(t, "pane-2", id)
 	assert.Equal(t, termctl.Pane{ID: "pane-1", Tab: "tab-1"}, stub.splitFrom)
 	assert.Equal(t, termctl.SplitOptions{Direction: termctl.SplitRight, Ratio: 0.4, Command: argv}, stub.splitOpts)
 
-	_, _, err = LaunchInTerminalSplit(context.Background(), termctl.SplitDirection("below"), 0, argv)
+	_, _, err = LaunchInTerminalSplit(context.Background(), termctl.SplitDirection("below"), 0, "", argv)
 	require.NoError(t, err)
 	assert.Equal(t, termctl.SplitDown, stub.splitOpts.Direction, "aliases are normalised")
 	assert.Zero(t, stub.splitOpts.Ratio)
@@ -79,13 +79,13 @@ func TestLaunchInTerminalSplitRejectsBadInput(t *testing.T) {
 	useSplitTerminal(t, stub)
 	argv := []string{"kernel", "browsers", "attach", "abc"}
 
-	_, _, err := LaunchInTerminalSplit(context.Background(), termctl.SplitDirection("sideways"), 0, argv)
+	_, _, err := LaunchInTerminalSplit(context.Background(), termctl.SplitDirection("sideways"), 0, "", argv)
 	assert.ErrorContains(t, err, "invalid split direction")
 	for _, ratio := range []float64{-0.1, 1, 1.5, math.NaN(), math.Inf(1), math.Inf(-1)} {
-		_, _, err = LaunchInTerminalSplit(context.Background(), termctl.SplitRight, ratio, argv)
+		_, _, err = LaunchInTerminalSplit(context.Background(), termctl.SplitRight, ratio, "", argv)
 		assert.ErrorContains(t, err, "--split-ratio")
 	}
-	_, _, err = LaunchInTerminalSplit(context.Background(), termctl.SplitRight, 0, nil)
+	_, _, err = LaunchInTerminalSplit(context.Background(), termctl.SplitRight, 0, "", nil)
 	assert.ErrorContains(t, err, "no command")
 	assert.Zero(t, stub.splits)
 }
@@ -95,7 +95,7 @@ func TestLaunchInTerminalSplitFailures(t *testing.T) {
 
 	t.Run("no supported terminal", func(t *testing.T) {
 		useSplitTerminal(t, nil)
-		name, id, err := LaunchInTerminalSplit(context.Background(), termctl.SplitRight, 0, argv)
+		name, id, err := LaunchInTerminalSplit(context.Background(), termctl.SplitRight, 0, "", argv)
 		assert.ErrorContains(t, err, "none was detected")
 		assert.Empty(t, name)
 		assert.Empty(t, id)
@@ -104,7 +104,7 @@ func TestLaunchInTerminalSplitFailures(t *testing.T) {
 	t.Run("current pane unknown", func(t *testing.T) {
 		stub := &stubSplitTerminal{currentErr: termctl.ErrPaneNotFound}
 		useSplitTerminal(t, stub)
-		name, _, err := LaunchInTerminalSplit(context.Background(), termctl.SplitRight, 0, argv)
+		name, _, err := LaunchInTerminalSplit(context.Background(), termctl.SplitRight, 0, "", argv)
 		assert.ErrorIs(t, err, termctl.ErrPaneNotFound)
 		assert.ErrorContains(t, err, "stubterm")
 		assert.Equal(t, "stubterm", name)
@@ -114,7 +114,7 @@ func TestLaunchInTerminalSplitFailures(t *testing.T) {
 	t.Run("split fails after the pane opened", func(t *testing.T) {
 		stub := &stubSplitTerminal{current: &termctl.Pane{ID: "pane-1"}, created: "pane-2", splitErr: errors.New("resize refused")}
 		useSplitTerminal(t, stub)
-		name, id, err := LaunchInTerminalSplit(context.Background(), termctl.SplitRight, 0.3, argv)
+		name, id, err := LaunchInTerminalSplit(context.Background(), termctl.SplitRight, 0.3, "", argv)
 		assert.ErrorContains(t, err, "open stubterm split: resize refused")
 		assert.Equal(t, "stubterm", name)
 		assert.Equal(t, "pane-2", id)
@@ -129,7 +129,7 @@ func TestLaunchInTerminalSplitDrivesDetectedTerminal(t *testing.T) {
 	env := map[string]string{"REX_BLOCK": "block:self"}
 	useSplitTerminal(t, termctl.Detect(func(key string) string { return env[key] }, runner))
 
-	name, id, err := LaunchInTerminalSplit(context.Background(), termctl.SplitDown, 0, []string{"kernel", "browsers", "attach", "abc"})
+	name, id, err := LaunchInTerminalSplit(context.Background(), termctl.SplitDown, 0, "", []string{"kernel", "browsers", "attach", "abc"})
 	require.NoError(t, err)
 	assert.Equal(t, "rex", name)
 	assert.Equal(t, "block:new", id)
@@ -274,4 +274,20 @@ func TestPreflightSplitRejectsGhosttyAndSessionlessRexRatio(t *testing.T) {
 		assert.ErrorContains(t, err, "--renderer=kitty is not supported inside tmux")
 		assert.Zero(t, stub.splits)
 	})
+}
+
+// Labels must match pkg/rex/kernel.lua's make_label so kernel_pick/kernel_attach/kernel_delete
+// find panes opened with --split.
+func TestKernelPaneLabelMatchesLuaModule(t *testing.T) {
+	cases := []struct{ name, url, want string }{
+		{"demo", "https://example.com/x", "demo [kernel:ses_1]"},
+		{"", "https://example.com:8443/path?q=1", "example.com:8443 [kernel:ses_1]"},
+		{"", "", "browser [kernel:ses_1]"},
+		{"  ", "not a url", "browser [kernel:ses_1]"},
+	}
+	for _, tc := range cases {
+		if got := kernelPaneLabel("ses_1", tc.name, tc.url); got != tc.want {
+			t.Errorf("kernelPaneLabel(%q, %q) = %q, want %q", tc.name, tc.url, got, tc.want)
+		}
+	}
 }

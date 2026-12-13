@@ -160,7 +160,14 @@ func runBrowsersAttach(cmd *cobra.Command, args []string) error {
 		if exe == "" {
 			exe = os.Args[0]
 		}
-		_, newPaneID, serr := LaunchInTerminalSplit(cmd.Context(), splitDir, splitRatio, buildAttachResumeArgv(exe, in.Identifier, in))
+		// Resolve names to the session ID so the pane label matches what the Rex actions look for.
+		client := getKernelClient(cmd)
+		session, err := client.Browsers.Get(cmd.Context(), in.Identifier, kernel.BrowserGetParams{})
+		if err != nil {
+			return util.CleanedUpSdkError{Err: err}
+		}
+		label := kernelPaneLabel(session.SessionID, session.Name, session.StartURL)
+		_, newPaneID, serr := LaunchInTerminalSplit(cmd.Context(), splitDir, splitRatio, label, buildAttachResumeArgv(exe, session.SessionID, in))
 		if serr != nil && newPaneID != "" {
 			fmt.Fprintf(cmd.ErrOrStderr(), "warning: split pane %s opened, but sizing failed: %v\n", newPaneID, serr)
 			return nil

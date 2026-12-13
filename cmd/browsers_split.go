@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
 	"os"
 	"strings"
 
@@ -60,7 +61,7 @@ func preflightSplit(ctx context.Context, ratio float64) (termctl.Terminal, *term
 // LaunchInTerminalSplit runs argv in a new pane beside the current one.
 // A non-empty newPaneID alongside a non-nil err means the pane opened (and the
 // command is running inside it) but post-launch sizing/positioning failed.
-func LaunchInTerminalSplit(ctx context.Context, dir termctl.SplitDirection, ratio float64, argv []string) (termName string, newPaneID string, err error) {
+func LaunchInTerminalSplit(ctx context.Context, dir termctl.SplitDirection, ratio float64, label string, argv []string) (termName string, newPaneID string, err error) {
 	dir, err = termctl.ParseSplitDirection(string(dir))
 	if err != nil {
 		return "", "", err
@@ -78,15 +79,31 @@ func LaunchInTerminalSplit(ctx context.Context, dir termctl.SplitDirection, rati
 		}
 		return "", "", err
 	}
-	return openTerminalSplit(ctx, term, *pane, dir, ratio, argv)
+	return openTerminalSplit(ctx, term, *pane, dir, ratio, label, argv)
 }
 
-func openTerminalSplit(ctx context.Context, term termctl.Terminal, pane termctl.Pane, dir termctl.SplitDirection, ratio float64, argv []string) (string, string, error) {
-	newPaneID, err := term.Split(ctx, pane, termctl.SplitOptions{Direction: dir, Ratio: ratio, Command: argv})
+func openTerminalSplit(ctx context.Context, term termctl.Terminal, pane termctl.Pane, dir termctl.SplitDirection, ratio float64, label string, argv []string) (string, string, error) {
+	newPaneID, err := term.Split(ctx, pane, termctl.SplitOptions{Direction: dir, Ratio: ratio, Command: argv, Label: label})
 	if err != nil {
 		return term.Name(), newPaneID, fmt.Errorf("open %s split: %w", term.Name(), err)
 	}
 	return term.Name(), newPaneID, nil
+}
+
+// kernelPaneLabel names a browser viewer pane the way pkg/rex/kernel.lua does
+// ("<name or start URL host> [kernel:<session_id>]"), so the Rex actions
+// (kernel_pick, kernel_attach, kernel_delete) find panes opened with --split.
+func kernelPaneLabel(sessionID, name, startURL string) string {
+	display := strings.TrimSpace(name)
+	if display == "" && startURL != "" {
+		if u, err := url.Parse(startURL); err == nil && u.Scheme != "" {
+			display = u.Host
+		}
+	}
+	if display == "" {
+		display = "browser"
+	}
+	return display + " [kernel:" + sessionID + "]"
 }
 
 // addSplitFlags registers --split and --split-ratio on cmd.
