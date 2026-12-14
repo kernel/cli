@@ -66,7 +66,7 @@ const linkAuthorizeServerErrorGuidance = "if the browser was not created with --
 
 // parseVaultAuthorizeCheckout returns the authorize request for --browser-id and --page-url,
 // or nil when neither flag is set. --browser-id alone names the browser that will pay with a
-// Kernel or VGS card; --page-url always needs --browser-id.
+// Kernel card/payment_request or VGS card; --page-url always needs --browser-id.
 func parseVaultAuthorizeCheckout(cmd *cobra.Command, operation string) (*kernel.AuthorizeVaultItemOperationRequestParam, error) {
 	browserSet, pageSet := cmd.Flags().Changed("browser-id"), cmd.Flags().Changed("page-url")
 	if !browserSet && !pageSet {
@@ -103,22 +103,45 @@ func parseVaultAuthorizeCheckout(cmd *cobra.Command, operation string) (*kernel.
 	return request, nil
 }
 
-// validateVaultAuthorizeTarget checks whether the item takes a browser alone
-// (Kernel or VGS card) or a browser and page together (Link or Shop Pay).
-func validateVaultAuthorizeTarget(item *kernel.VaultItemUnion, linkPurchase bool, authorize *kernel.AuthorizeVaultItemOperationRequestParam) error {
-	if item.Type == "card" && (item.Spec.Provider == "kernel" || item.Spec.Provider == "vgs") {
+func isVaultPurchaseItem(item *kernel.VaultItemUnion, provider string) bool {
+	return (item.Type == "card" || item.Type == "payment_request") && item.Spec.Provider == provider
+}
+
+func isVGSCardItem(item *kernel.VaultItemUnion) bool {
+	return item.Type == "card" && item.Spec.Provider == "vgs"
+}
+
+// validateVaultAuthorizeTarget checks authorize flags against the item:
+// Kernel cards/payment_request items require --browser-id (without --page-url)
+// on initial authorization (already-dispatched pending re-checks may omit it),
+// VGS cards always require --browser-id (without --page-url) whenever authorize
+// is advertised, and Link cards/payment_request items and Shop Pay cards take
+// --browser-id and --page-url together (or omit both).
+func validateVaultAuthorizeTarget(item *kernel.VaultItemUnion, authorize *kernel.AuthorizeVaultItemOperationRequestParam) error {
+	isKernelPurchase := isVaultPurchaseItem(item, "kernel")
+	isVGSCard := isVGSCardItem(item)
+	if isKernelPurchase || isVGSCard {
+		if authorize == nil {
+			if isVGSCard || item.State.Status == "requested" {
+				return fmt.Errorf("%s purchases require --browser-id on initial authorize (without --page-url); authorize was not invoked", strings.ToUpper(item.Spec.Provider))
+			}
+			return nil
+		}
 		if authorize.PageURL.Valid() {
-			return fmt.Errorf("%s cards take --browser-id without --page-url; authorize was not invoked", strings.ToUpper(item.Spec.Provider))
+			return fmt.Errorf("%s purchases require --browser-id without --page-url; authorize was not invoked", strings.ToUpper(item.Spec.Provider))
 		}
 		return nil
 	}
-	if linkPurchase || (item.Type == "card" && item.Spec.Provider == "shop_pay") {
+	if authorize == nil {
+		return nil
+	}
+	if isVaultPurchaseItem(item, "link") || (item.Type == "card" && item.Spec.Provider == "shop_pay") {
 		if !authorize.PageURL.Valid() {
 			return fmt.Errorf("Link and Shop Pay authorize take --browser-id and --page-url together; authorize was not invoked")
 		}
 		return nil
 	}
-	return fmt.Errorf("--browser-id and --page-url only apply to KERNEL cards, VGS cards, Link cards or payment_request items, and Shop Pay cards; authorize was not invoked")
+	return fmt.Errorf("--browser-id and --page-url only apply to KERNEL cards or payment_request items, VGS cards, Link cards or payment_request items, and Shop Pay cards; authorize was not invoked")
 }
 
 // linkAuthorizeError keeps the API's error code and message and adds the recovery step.
