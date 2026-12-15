@@ -7,15 +7,14 @@ import (
 
 	"github.com/kernel/kernel-go-sdk"
 	"github.com/kernel/kernel-go-sdk/option"
-	"github.com/kernel/kernel-go-sdk/packages/pagination"
 	"github.com/stretchr/testify/assert"
 )
 
 func TestProxyList_Empty(t *testing.T) {
 	buf := captureOutput(t)
 	fake := &FakeProxyService{
-		ListFunc: func(ctx context.Context, query kernel.ProxyListParams, opts ...option.RequestOption) (*pagination.OffsetPagination[kernel.ProxyListResponse], error) {
-			return &pagination.OffsetPagination[kernel.ProxyListResponse]{Items: []kernel.ProxyListResponse{}}, nil
+		ListFunc: func(ctx context.Context, query kernel.ProxyListParams, opts ...option.RequestOption) ([]kernel.ProxyListResponse, error) {
+			return []kernel.ProxyListResponse{}, nil
 		},
 	}
 
@@ -54,8 +53,8 @@ func TestProxyList_WithProxies(t *testing.T) {
 	}
 
 	fake := &FakeProxyService{
-		ListFunc: func(ctx context.Context, query kernel.ProxyListParams, opts ...option.RequestOption) (*pagination.OffsetPagination[kernel.ProxyListResponse], error) {
-			return &pagination.OffsetPagination[kernel.ProxyListResponse]{Items: proxies}, nil
+		ListFunc: func(ctx context.Context, query kernel.ProxyListParams, opts ...option.RequestOption) ([]kernel.ProxyListResponse, error) {
+			return proxies, nil
 		},
 	}
 
@@ -97,7 +96,7 @@ func TestProxyList_Error(t *testing.T) {
 	_ = captureOutput(t)
 
 	fake := &FakeProxyService{
-		ListFunc: func(ctx context.Context, query kernel.ProxyListParams, opts ...option.RequestOption) (*pagination.OffsetPagination[kernel.ProxyListResponse], error) {
+		ListFunc: func(ctx context.Context, query kernel.ProxyListParams, opts ...option.RequestOption) ([]kernel.ProxyListResponse, error) {
 			return nil, errors.New("API error")
 		},
 	}
@@ -114,9 +113,9 @@ func TestProxyList_ForwardsLimitOffset(t *testing.T) {
 
 	var captured kernel.ProxyListParams
 	fake := &FakeProxyService{
-		ListFunc: func(ctx context.Context, query kernel.ProxyListParams, opts ...option.RequestOption) (*pagination.OffsetPagination[kernel.ProxyListResponse], error) {
+		ListFunc: func(ctx context.Context, query kernel.ProxyListParams, opts ...option.RequestOption) ([]kernel.ProxyListResponse, error) {
 			captured = query
-			return &pagination.OffsetPagination[kernel.ProxyListResponse]{Items: []kernel.ProxyListResponse{}}, nil
+			return []kernel.ProxyListResponse{}, nil
 		},
 	}
 

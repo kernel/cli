@@ -64,7 +64,7 @@ func runProxiesDelete(cmd *cobra.Command, args []string) error {
 	skipConfirm, _ := cmd.Flags().GetBool("yes")
 
 	svc := client.Proxies
-	p := ProxyCmd{proxies: &svc}
+	p := ProxyCmd{proxies: sdkProxyService{&svc}}
 	return p.Delete(cmd.Context(), ProxyDeleteInput{
 		ID:          args[0],
 		SkipConfirm: skipConfirm,
