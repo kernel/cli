@@ -96,6 +96,10 @@ var targetSpecs = []targetSpec{
 		remove: []string{"source"}},
 	{target: TargetFx, description: "fx coding agent", path: homePath(".fx", "mcp.json"), section: "mcp", transport: http,
 		fields: []configField{{name: "type", value: "http"}, {name: "url", value: KernelMCPURL}, {name: "oauth", value: map[string]any{}, ifMissing: true, skipWhen: "bearer_token_env"}}},
+	{target: TargetOpenCode, description: "OpenCode coding agent", path: homePath(".config", "opencode", "opencode.jsonc"), section: "mcp", transport: http,
+		fields: []configField{{name: "type", value: "remote"}, {name: "url", value: KernelMCPURL}}},
+	{target: TargetKilo, description: "Kilo coding agent", path: homePath(".config", "kilo", "kilo.jsonc"), section: "mcp", transport: http,
+		fields: []configField{{name: "type", value: "remote"}, {name: "url", value: KernelMCPURL}}},
 }
 
 func specFor(target Target) (targetSpec, bool) {

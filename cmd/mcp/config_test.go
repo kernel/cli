@@ -54,6 +54,8 @@ func TestInstallPreservesTargetConfigs(t *testing.T) {
 		{TargetVSCode, "servers", false, "", ""},
 		{TargetZed, "context_servers", true, "Zed", "46097"},
 		{TargetFx, "mcp", false, "", ""},
+		{TargetOpenCode, "mcp", false, "", ""},
+		{TargetKilo, "mcp", false, "", ""},
 	}
 	if got := AllTargets(); len(got) != len(targets)+1 {
 		t.Fatalf("registered targets = %d, want %d including Goose", len(got), len(targets)+1)
@@ -153,6 +155,10 @@ func TestInstallPreservesTargetConfigs(t *testing.T) {
 					if _, exists := kernel["type"]; exists {
 						t.Fatal("stale Cursor transport type retained")
 					}
+				} else if tc.target == TargetOpenCode || tc.target == TargetKilo {
+					if kernel["type"] != "remote" {
+						t.Fatalf("remote transport type = %#v", kernel["type"])
+					}
 				} else if kernel["type"] != "http" {
 					t.Fatalf("HTTP transport type = %#v", kernel["type"])
 				}
@@ -248,7 +254,7 @@ func TestInstallFreshAndStrictModes(t *testing.T) {
 }
 
 func TestInstallPreservesCommentsAndFormatting(t *testing.T) {
-	for _, target := range []Target{TargetVSCode, TargetZed} {
+	for _, target := range []Target{TargetVSCode, TargetZed, TargetOpenCode, TargetKilo} {
 		t.Run(string(target), func(t *testing.T) {
 			testHome(t)
 			path, err := GetConfigPath(target)

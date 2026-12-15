@@ -32,6 +32,8 @@ const (
 	TargetGoose       Target = "goose"
 	TargetZed         Target = "zed"
 	TargetFx          Target = "fx"
+	TargetOpenCode    Target = "opencode"
+	TargetKilo        Target = "kilo"
 )
 
 // KernelMCPURL is the URL for the Kernel MCP server

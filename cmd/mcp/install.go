@@ -124,5 +124,16 @@ func printPostInstallInstructions(target Target) {
 		pterm.Println("  1. Start fx, or run '/mcp reload' in an existing session")
 		pterm.Println("  2. Run '/mcp auth kernel --open' to authenticate")
 		pterm.Println("  3. Run '/mcp list' to verify that Kernel is connected")
+
+	case TargetOpenCode:
+		pterm.Info.Println("Next steps:")
+		pterm.Println("  1. Run 'opencode mcp auth kernel' to authenticate")
+		pterm.Println("  2. Run 'opencode mcp list' to verify that Kernel is connected")
+
+	case TargetKilo:
+		pterm.Info.Println("Next steps:")
+		pterm.Println("  1. Restart Kilo or reload the window")
+		pterm.Println("  2. Run 'kilo mcp auth kernel' to authenticate")
+		pterm.Println("  3. Run 'kilo mcp list' to verify that Kernel is connected")
 	}
 }
