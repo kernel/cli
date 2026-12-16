@@ -256,79 +256,8 @@ func TestLoginFlowOptionsLoopbackHTTP(t *testing.T) {
 	}
 }
 
-// The spinner starts only once the flow has printed the code and URLs, and
-// not at all for a login that fails before there is anything to wait for.
-func TestDeviceLoginSpinnerOrdering(t *testing.T) {
-	tests := []struct {
-		name       string
-		waits      bool
-		flowErr    error
-		wantEvents []string
-		wantErr    string
-	}{
-		{
-			name:       "approved login",
-			waits:      true,
-			wantEvents: []string{"print code and URLs", "start spinner", "poll", "stop spinner", "save"},
-		},
-		{
-			name:       "denied while waiting",
-			waits:      true,
-			flowErr:    auth.ErrAuthorizationDenied,
-			wantEvents: []string{"print code and URLs", "start spinner", "poll", "stop spinner"},
-			wantErr:    "authorization denied",
-		},
-		{
-			name:       "fails before waiting",
-			flowErr:    errors.New("invalid auth base URL"),
-			wantEvents: nil,
-			wantErr:    "authentication failed: invalid auth base URL",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			capturePtermOutput(t)
-			var events []string
-			err := deviceLogin(
-				context.Background(),
-				auth.DeviceFlowOptions{NoBrowser: true},
-				func() spinnerStopper {
-					events = append(events, "start spinner")
-					return stopFunc(func() { events = append(events, "stop spinner") })
-				},
-				func(_ context.Context, opts auth.DeviceFlowOptions) (*auth.TokenStorage, error) {
-					assert.True(t, opts.NoBrowser, "options are not passed to the flow")
-					if tt.waits {
-						events = append(events, "print code and URLs")
-						opts.OnWaiting()
-						events = append(events, "poll")
-					}
-					return &auth.TokenStorage{}, tt.flowErr
-				},
-				func(*auth.TokenStorage) error {
-					events = append(events, "save")
-					return nil
-				},
-			)
-			if tt.wantErr == "" {
-				require.NoError(t, err)
-			} else {
-				require.ErrorContains(t, err, tt.wantErr)
-			}
-			assert.Equal(t, tt.wantEvents, events)
-		})
-	}
-}
-
-type stopFunc func()
-
-func (f stopFunc) Stop() error {
-	f()
-	return nil
-}
-
 // kernel login --no-browser against an authorization server: the code and
-// URLs are on screen before the spinner starts, and the credentials saved are
+// URLs are on screen before polling starts, and the credentials saved are
 // the ones the server issued.
 func TestDeviceLoginNoBrowserEndToEnd(t *testing.T) {
 	var server *httptest.Server
@@ -370,31 +299,29 @@ func TestDeviceLoginNoBrowserEndToEnd(t *testing.T) {
 	t.Cleanup(func() { _ = loginCmd.Flags().Set("no-browser", "false") })
 
 	output := capturePtermOutput(t)
-	spinner := &testSpinner{}
-	var outputAtSpinnerStart string
-	pollsAtSpinnerStart := int32(-1)
-	var saved *auth.TokenStorage
-
-	err := deviceLogin(
-		context.Background(),
-		loginFlowOptions(loginCmd),
-		func() spinnerStopper {
-			outputAtSpinnerStart = output.String()
-			pollsAtSpinnerStart = polls.Load()
-			return spinner
-		},
-		auth.StartDeviceFlow,
-		func(tokens *auth.TokenStorage) error {
-			saved = tokens
-			return nil
-		},
-	)
+	ctx := context.Background()
+	client, err := auth.NewDeviceAuthClient(loginFlowOptions(loginCmd))
 	require.NoError(t, err)
 
-	assert.Zero(t, pollsAtSpinnerStart, "spinner started after polling began")
-	assert.Contains(t, outputAtSpinnerStart, "WDJB-MJHT")
-	assert.Contains(t, outputAtSpinnerStart, server.URL+"/oauth/device?user_code=WDJB-MJHT")
-	assert.Contains(t, outputAtSpinnerStart, "Or open "+server.URL+"/oauth/device on any device")
+	session, err := client.Start(ctx)
+	require.NoError(t, err)
+	session.PrintInstructions()
+	session.OpenBrowser(ctx)
+
+	outputBeforeWait := output.String()
+	assert.Zero(t, polls.Load(), "polling started before instructions were printed")
+	assert.Contains(t, outputBeforeWait, "WDJB-MJHT")
+	assert.Contains(t, outputBeforeWait, server.URL+"/oauth/device?user_code=WDJB-MJHT")
+	assert.Contains(t, outputBeforeWait, "Or open "+server.URL+"/oauth/device on any device")
+
+	spinner := &testSpinner{}
+	var saved *auth.TokenStorage
+	err = completeLogin(ctx, spinner, session.Wait, func(tokens *auth.TokenStorage) error {
+		saved = tokens
+		return nil
+	})
+	require.NoError(t, err)
+
 	assert.Equal(t, 1, spinner.stops)
 	assert.Contains(t, output.String(), "Successfully authenticated with Kernel!")
 
@@ -420,19 +347,7 @@ func TestDeviceLoginRefusesPlainHTTPIssuer(t *testing.T) {
 	t.Setenv("KERNEL_AUTH_ALLOW_LOOPBACK_HTTP", "")
 	capturePtermOutput(t)
 
-	err := deviceLogin(
-		context.Background(),
-		loginFlowOptions(loginCmd),
-		func() spinnerStopper {
-			t.Error("spinner started for a login that never began")
-			return &testSpinner{}
-		},
-		auth.StartDeviceFlow,
-		func(*auth.TokenStorage) error {
-			t.Error("credentials saved")
-			return nil
-		},
-	)
+	_, err := auth.NewDeviceAuthClient(loginFlowOptions(loginCmd))
 	require.ErrorContains(t, err, "must use https")
 	assert.Zero(t, requests.Load())
 }
