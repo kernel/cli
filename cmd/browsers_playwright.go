@@ -268,7 +268,7 @@ func runBrowsersPlaywrightExecute(cmd *cobra.Command, args []string) error {
 	executor, _ := cmd.Flags().GetString("executor")
 	timeout, _ := cmd.Flags().GetInt64("timeout")
 	output, _ := cmd.Flags().GetString("output")
-	b := BrowsersCmd{browsers: &svc, playwright: &svc.Playwright}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, playwright: &svc.Playwright}
 	return b.PlaywrightExecute(cmd.Context(), BrowsersPlaywrightExecuteInput{Identifier: args[0], Code: strings.TrimSpace(code), Executor: executor, Timeout: timeout, Output: output})
 }
 

@@ -20,7 +20,6 @@ import (
 	"github.com/kernel/cli/pkg/util"
 	"github.com/kernel/kernel-go-sdk"
 	"github.com/kernel/kernel-go-sdk/option"
-	"github.com/kernel/kernel-go-sdk/packages/pagination"
 	"github.com/kernel/kernel-go-sdk/packages/ssestream"
 	"github.com/kernel/kernel-go-sdk/shared"
 	"github.com/pterm/pterm"
@@ -62,7 +61,7 @@ func setupStdoutCapture(t *testing.T) {
 // FakeBrowsersService is a configurable fake implementing BrowsersService.
 type FakeBrowsersService struct {
 	GetFunc            func(ctx context.Context, id string, query kernel.BrowserGetParams, opts ...option.RequestOption) (*kernel.BrowserGetResponse, error)
-	ListFunc           func(ctx context.Context, query kernel.BrowserListParams, opts ...option.RequestOption) (*pagination.OffsetPagination[kernel.BrowserListResponse], error)
+	ListFunc           func(ctx context.Context, query kernel.BrowserListParams, opts ...option.RequestOption) ([]kernel.BrowserListResponse, error)
 	NewFunc            func(ctx context.Context, body kernel.BrowserNewParams, opts ...option.RequestOption) (*kernel.BrowserNewResponse, error)
 	UpdateFunc         func(ctx context.Context, id string, body kernel.BrowserUpdateParams, opts ...option.RequestOption) (*kernel.BrowserUpdateResponse, error)
 	DeleteByIDFunc     func(ctx context.Context, id string, opts ...option.RequestOption) error
@@ -80,11 +79,11 @@ func (f *FakeBrowsersService) Get(ctx context.Context, id string, query kernel.B
 	return nil, errors.New("not found")
 }
 
-func (f *FakeBrowsersService) List(ctx context.Context, query kernel.BrowserListParams, opts ...option.RequestOption) (*pagination.OffsetPagination[kernel.BrowserListResponse], error) {
+func (f *FakeBrowsersService) List(ctx context.Context, query kernel.BrowserListParams, opts ...option.RequestOption) ([]kernel.BrowserListResponse, error) {
 	if f.ListFunc != nil {
 		return f.ListFunc(ctx, query, opts...)
 	}
-	return &pagination.OffsetPagination[kernel.BrowserListResponse]{Items: []kernel.BrowserListResponse{}}, nil
+	return []kernel.BrowserListResponse{}, nil
 }
 
 func (f *FakeBrowsersService) New(ctx context.Context, body kernel.BrowserNewParams, opts ...option.RequestOption) (*kernel.BrowserNewResponse, error) {
@@ -578,9 +577,9 @@ func TestBrowsersList_PrintsEmptyMessage(t *testing.T) {
 	setupStdoutCapture(t)
 
 	fake := &FakeBrowsersService{
-		ListFunc: func(ctx context.Context, query kernel.BrowserListParams, opts ...option.RequestOption) (*pagination.OffsetPagination[kernel.BrowserListResponse], error) {
+		ListFunc: func(ctx context.Context, query kernel.BrowserListParams, opts ...option.RequestOption) ([]kernel.BrowserListResponse, error) {
 			empty := []kernel.BrowserListResponse{}
-			return &pagination.OffsetPagination[kernel.BrowserListResponse]{Items: empty}, nil
+			return empty, nil
 		},
 	}
 	b := BrowsersCmd{browsers: fake}
@@ -594,7 +593,7 @@ func TestBrowsersList_PrintsEmptyMessagePageIsNil(t *testing.T) {
 	setupStdoutCapture(t)
 
 	fake := &FakeBrowsersService{
-		ListFunc: func(ctx context.Context, query kernel.BrowserListParams, opts ...option.RequestOption) (*pagination.OffsetPagination[kernel.BrowserListResponse], error) {
+		ListFunc: func(ctx context.Context, query kernel.BrowserListParams, opts ...option.RequestOption) ([]kernel.BrowserListResponse, error) {
 			return nil, nil
 		},
 	}
@@ -629,8 +628,8 @@ func TestBrowsersList_PrintsTableWithRows(t *testing.T) {
 	}
 
 	fake := &FakeBrowsersService{
-		ListFunc: func(ctx context.Context, query kernel.BrowserListParams, opts ...option.RequestOption) (*pagination.OffsetPagination[kernel.BrowserListResponse], error) {
-			return &pagination.OffsetPagination[kernel.BrowserListResponse]{Items: rows}, nil
+		ListFunc: func(ctx context.Context, query kernel.BrowserListParams, opts ...option.RequestOption) ([]kernel.BrowserListResponse, error) {
+			return rows, nil
 		},
 	}
 	b := BrowsersCmd{browsers: fake}
@@ -649,7 +648,7 @@ func TestBrowsersList_PrintsErrorOnFailure(t *testing.T) {
 	setupStdoutCapture(t)
 
 	fake := &FakeBrowsersService{
-		ListFunc: func(ctx context.Context, query kernel.BrowserListParams, opts ...option.RequestOption) (*pagination.OffsetPagination[kernel.BrowserListResponse], error) {
+		ListFunc: func(ctx context.Context, query kernel.BrowserListParams, opts ...option.RequestOption) ([]kernel.BrowserListResponse, error) {
 			return nil, errors.New("list failed")
 		},
 	}
@@ -665,11 +664,11 @@ func TestBrowsersList_WithQuery_PassesParam(t *testing.T) {
 
 	var captured kernel.BrowserListParams
 	fake := &FakeBrowsersService{
-		ListFunc: func(ctx context.Context, query kernel.BrowserListParams, opts ...option.RequestOption) (*pagination.OffsetPagination[kernel.BrowserListResponse], error) {
+		ListFunc: func(ctx context.Context, query kernel.BrowserListParams, opts ...option.RequestOption) ([]kernel.BrowserListResponse, error) {
 			captured = query
-			return &pagination.OffsetPagination[kernel.BrowserListResponse]{Items: []kernel.BrowserListResponse{
+			return []kernel.BrowserListResponse{
 				{SessionID: "sess-matched"},
-			}}, nil
+			}, nil
 		},
 	}
 	b := BrowsersCmd{browsers: fake}
@@ -685,9 +684,9 @@ func TestBrowsersList_WithRegion_PassesParam(t *testing.T) {
 
 	var captured kernel.BrowserListParams
 	fake := &FakeBrowsersService{
-		ListFunc: func(ctx context.Context, query kernel.BrowserListParams, opts ...option.RequestOption) (*pagination.OffsetPagination[kernel.BrowserListResponse], error) {
+		ListFunc: func(ctx context.Context, query kernel.BrowserListParams, opts ...option.RequestOption) ([]kernel.BrowserListResponse, error) {
 			captured = query
-			return &pagination.OffsetPagination[kernel.BrowserListResponse]{Items: []kernel.BrowserListResponse{}}, nil
+			return []kernel.BrowserListResponse{}, nil
 		},
 	}
 	b := BrowsersCmd{browsers: fake}
@@ -1161,7 +1160,7 @@ func TestBrowsersCreate_DisabledRegion(t *testing.T) {
 	}))
 	defer server.Close()
 	client := kernel.NewClient(option.WithBaseURL(server.URL), option.WithAPIKey("test-key"))
-	b := BrowsersCmd{browsers: &client.Browsers}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&client.Browsers}}
 
 	err := b.Create(context.Background(), BrowsersCreateInput{Region: "us-west"})
 	require.EqualError(t, err, `region_not_enabled: region "us-west" is not enabled for your organization`)
@@ -1582,11 +1581,11 @@ func TestBrowsersList_WithTags_PassesParamAndShowsName(t *testing.T) {
 
 	var captured kernel.BrowserListParams
 	fake := &FakeBrowsersService{
-		ListFunc: func(ctx context.Context, query kernel.BrowserListParams, opts ...option.RequestOption) (*pagination.OffsetPagination[kernel.BrowserListResponse], error) {
+		ListFunc: func(ctx context.Context, query kernel.BrowserListParams, opts ...option.RequestOption) ([]kernel.BrowserListResponse, error) {
 			captured = query
-			return &pagination.OffsetPagination[kernel.BrowserListResponse]{Items: []kernel.BrowserListResponse{
+			return []kernel.BrowserListResponse{
 				{SessionID: "sess-1", Name: "alpha"},
-			}}, nil
+			}, nil
 		},
 	}
 	b := BrowsersCmd{browsers: fake}
@@ -3987,7 +3986,7 @@ func TestBrowsersRepl_DoesNotRetryExecution(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	client := kernel.NewClient(option.WithBaseURL(server.URL), option.WithAPIKey("test"))
-	b := BrowsersCmd{browsers: &client.Browsers}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&client.Browsers}}
 
 	err := b.Repl(context.Background(), BrowsersReplInput{Identifier: "session123", Code: "sideEffect()"})
 	require.Error(t, err)

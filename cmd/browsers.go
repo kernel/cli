@@ -22,7 +22,6 @@ import (
 	"github.com/kernel/cli/pkg/util"
 	"github.com/kernel/kernel-go-sdk"
 	"github.com/kernel/kernel-go-sdk/option"
-	"github.com/kernel/kernel-go-sdk/packages/pagination"
 	"github.com/kernel/kernel-go-sdk/packages/param"
 	"github.com/kernel/kernel-go-sdk/packages/ssestream"
 	"github.com/kernel/kernel-go-sdk/shared"
@@ -33,9 +32,11 @@ import (
 
 // BrowsersService defines the subset of the Kernel SDK browser client that we use.
 // See https://github.com/kernel/kernel-go-sdk/blob/main/browser.go
+// List returns one page of browsers without the SDK's page type, so the CLI
+// keeps compiling when the SDK changes how browsers.list paginates.
 type BrowsersService interface {
 	Get(ctx context.Context, idOrName string, query kernel.BrowserGetParams, opts ...option.RequestOption) (res *kernel.BrowserGetResponse, err error)
-	List(ctx context.Context, query kernel.BrowserListParams, opts ...option.RequestOption) (res *pagination.OffsetPagination[kernel.BrowserListResponse], err error)
+	List(ctx context.Context, query kernel.BrowserListParams, opts ...option.RequestOption) ([]kernel.BrowserListResponse, error)
 	New(ctx context.Context, body kernel.BrowserNewParams, opts ...option.RequestOption) (res *kernel.BrowserNewResponse, err error)
 	Update(ctx context.Context, idOrName string, body kernel.BrowserUpdateParams, opts ...option.RequestOption) (res *kernel.BrowserUpdateResponse, err error)
 	DeleteByID(ctx context.Context, idOrName string, opts ...option.RequestOption) (err error)
@@ -44,6 +45,19 @@ type BrowsersService interface {
 	LoadExtensions(ctx context.Context, idOrName string, body kernel.BrowserLoadExtensionsParams, opts ...option.RequestOption) (err error)
 	Repl(ctx context.Context, idOrName string, body kernel.BrowserReplParams, opts ...option.RequestOption) (res *kernel.BrowserReplResult, err error)
 	SaveProfile(ctx context.Context, idOrName string, body kernel.BrowserSaveProfileParams, opts ...option.RequestOption) (res *kernel.Profile, err error)
+}
+
+// sdkBrowsersService adapts the SDK browser client to BrowsersService.
+type sdkBrowsersService struct {
+	*kernel.BrowserService
+}
+
+func (s sdkBrowsersService) List(ctx context.Context, query kernel.BrowserListParams, opts ...option.RequestOption) ([]kernel.BrowserListResponse, error) {
+	page, err := s.BrowserService.List(ctx, query, opts...)
+	if err != nil || page == nil {
+		return nil, err
+	}
+	return page.Items, nil
 }
 
 // BrowserLiveViewService defines the subset we use for scoped browser live views.
@@ -782,14 +796,9 @@ func (b BrowsersCmd) List(ctx context.Context, in BrowsersListInput) error {
 		params.Tags = in.Tags
 	}
 
-	page, err := b.browsers.List(ctx, params)
+	browsers, err := b.browsers.List(ctx, params)
 	if err != nil {
 		return util.CleanedUpSdkError{Err: err}
-	}
-
-	var browsers []kernel.BrowserListResponse
-	if page != nil {
-		browsers = page.Items
 	}
 
 	if in.Output == "json" {
@@ -4112,7 +4121,7 @@ body from the API. This mode accepts one value per request header and a
 func runBrowsersList(cmd *cobra.Command, args []string) error {
 	client := getKernelClient(cmd)
 	svc := client.Browsers
-	b := BrowsersCmd{browsers: &svc}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}}
 	out, _ := cmd.Flags().GetString("output")
 	includeDeleted, _ := cmd.Flags().GetBool("include-deleted")
 	status, _ := cmd.Flags().GetString("status")
@@ -4386,7 +4395,7 @@ func runBrowsersCreate(cmd *cobra.Command, args []string) error {
 	}
 
 	svc := client.Browsers
-	b := BrowsersCmd{browsers: &svc}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}}
 	return b.Create(cmd.Context(), in)
 }
 
@@ -4394,7 +4403,7 @@ func runBrowsersDelete(cmd *cobra.Command, args []string) error {
 	client := getKernelClient(cmd)
 
 	svc := client.Browsers
-	b := BrowsersCmd{browsers: &svc}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}}
 	// Iterate all provided identifiers
 	for _, identifier := range args {
 		if err := b.Delete(cmd.Context(), BrowsersDeleteInput{Identifier: identifier}); err != nil {
@@ -4412,7 +4421,7 @@ func runBrowsersView(cmd *cobra.Command, args []string) error {
 
 	in := BrowsersViewInput{Identifier: identifier, Output: output}
 	svc := client.Browsers
-	b := BrowsersCmd{browsers: &svc}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}}
 	return b.View(cmd.Context(), in)
 }
 
@@ -4440,7 +4449,7 @@ func runBrowsersGet(cmd *cobra.Command, args []string) error {
 	includeDeleted, _ := cmd.Flags().GetBool("include-deleted")
 
 	svc := client.Browsers
-	b := BrowsersCmd{browsers: &svc}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}}
 	return b.Get(cmd.Context(), BrowsersGetInput{
 		Identifier:     args[0],
 		IncludeCost:    includeCost,
@@ -4456,7 +4465,7 @@ func runBrowsersSaveProfile(cmd *cobra.Command, args []string) error {
 	profileName, _ := cmd.Flags().GetString("profile-name")
 
 	svc := client.Browsers
-	return (BrowsersCmd{browsers: &svc}).SaveProfile(cmd.Context(), BrowsersSaveProfileInput{
+	return (BrowsersCmd{browsers: sdkBrowsersService{&svc}}).SaveProfile(cmd.Context(), BrowsersSaveProfileInput{
 		Identifier:  args[0],
 		ProfileID:   profileID,
 		ProfileName: profileName,
@@ -4494,7 +4503,7 @@ func runBrowsersUpdate(cmd *cobra.Command, args []string) error {
 	mutationID, _ := cmd.Flags().GetString("mutation-id")
 
 	svc := client.Browsers
-	b := BrowsersCmd{browsers: &svc}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}}
 	return b.Update(cmd.Context(), BrowsersUpdateInput{
 		Identifier:                args[0],
 		ProxyID:                   proxyID,
@@ -4543,7 +4552,7 @@ func runBrowsersLogsStream(cmd *cobra.Command, args []string) error {
 	source, _ := cmd.Flags().GetString("source")
 	path, _ := cmd.Flags().GetString("path")
 	supervisor, _ := cmd.Flags().GetString("supervisor-process")
-	b := BrowsersCmd{browsers: &svc, logs: &svc.Logs}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, logs: &svc.Logs}
 	return b.LogsStream(cmd.Context(), BrowsersLogsStreamInput{
 		Identifier:        args[0],
 		Source:            source,
@@ -4557,7 +4566,7 @@ func runBrowsersReplaysList(cmd *cobra.Command, args []string) error {
 	client := getKernelClient(cmd)
 	svc := client.Browsers
 	output, _ := cmd.Flags().GetString("output")
-	b := BrowsersCmd{browsers: &svc, replays: &svc.Replays}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, replays: &svc.Replays}
 	return b.ReplaysList(cmd.Context(), BrowsersReplaysListInput{Identifier: args[0], Output: output})
 }
 
@@ -4568,14 +4577,14 @@ func runBrowsersReplaysStart(cmd *cobra.Command, args []string) error {
 	md, _ := cmd.Flags().GetInt("max-duration")
 	recordAudio, _ := cmd.Flags().GetBool("record-audio")
 	output, _ := cmd.Flags().GetString("output")
-	b := BrowsersCmd{browsers: &svc, replays: &svc.Replays}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, replays: &svc.Replays}
 	return b.ReplaysStart(cmd.Context(), BrowsersReplaysStartInput{Identifier: args[0], Framerate: fr, MaxDurationSeconds: md, RecordAudio: recordAudio, Output: output})
 }
 
 func runBrowsersReplaysStop(cmd *cobra.Command, args []string) error {
 	client := getKernelClient(cmd)
 	svc := client.Browsers
-	b := BrowsersCmd{browsers: &svc, replays: &svc.Replays}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, replays: &svc.Replays}
 	return b.ReplaysStop(cmd.Context(), BrowsersReplaysStopInput{Identifier: args[0], ReplayID: args[1]})
 }
 
@@ -4583,7 +4592,7 @@ func runBrowsersReplaysDownload(cmd *cobra.Command, args []string) error {
 	client := getKernelClient(cmd)
 	svc := client.Browsers
 	out, _ := cmd.Flags().GetString("output-file")
-	b := BrowsersCmd{browsers: &svc, replays: &svc.Replays}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, replays: &svc.Replays}
 	return b.ReplaysDownload(cmd.Context(), BrowsersReplaysDownloadInput{Identifier: args[0], ReplayID: args[1], Output: out})
 }
 
@@ -4604,7 +4613,7 @@ func runBrowsersProcessExec(cmd *cobra.Command, args []string) error {
 		argv = []string{"-c", shellCmd}
 	}
 	output, _ := cmd.Flags().GetString("output")
-	b := BrowsersCmd{browsers: &svc, process: &svc.Process}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, process: &svc.Process}
 	return b.ProcessExec(cmd.Context(), BrowsersProcessExecInput{Identifier: args[0], Command: command, Args: argv, Cwd: cwd, Timeout: timeout, AsUser: asUser, AsRoot: BoolFlag{Set: cmd.Flags().Changed("as-root"), Value: asRoot}, Env: env, Output: output})
 }
 
@@ -4627,7 +4636,7 @@ func runBrowsersProcessSpawn(cmd *cobra.Command, args []string) error {
 		argv = []string{"-c", shellCmd}
 	}
 	output, _ := cmd.Flags().GetString("output")
-	b := BrowsersCmd{browsers: &svc, process: &svc.Process}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, process: &svc.Process}
 	return b.ProcessSpawn(cmd.Context(), BrowsersProcessSpawnInput{
 		Identifier:  args[0],
 		Command:     command,
@@ -4648,14 +4657,14 @@ func runBrowsersProcessKill(cmd *cobra.Command, args []string) error {
 	client := getKernelClient(cmd)
 	svc := client.Browsers
 	signal, _ := cmd.Flags().GetString("signal")
-	b := BrowsersCmd{browsers: &svc, process: &svc.Process}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, process: &svc.Process}
 	return b.ProcessKill(cmd.Context(), BrowsersProcessKillInput{Identifier: args[0], ProcessID: args[1], Signal: signal})
 }
 
 func runBrowsersProcessStatus(cmd *cobra.Command, args []string) error {
 	client := getKernelClient(cmd)
 	svc := client.Browsers
-	b := BrowsersCmd{browsers: &svc, process: &svc.Process}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, process: &svc.Process}
 	return b.ProcessStatus(cmd.Context(), BrowsersProcessStatusInput{Identifier: args[0], ProcessID: args[1]})
 }
 
@@ -4663,14 +4672,14 @@ func runBrowsersProcessStdin(cmd *cobra.Command, args []string) error {
 	client := getKernelClient(cmd)
 	svc := client.Browsers
 	data, _ := cmd.Flags().GetString("data-b64")
-	b := BrowsersCmd{browsers: &svc, process: &svc.Process}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, process: &svc.Process}
 	return b.ProcessStdin(cmd.Context(), BrowsersProcessStdinInput{Identifier: args[0], ProcessID: args[1], DataB64: data})
 }
 
 func runBrowsersProcessStdoutStream(cmd *cobra.Command, args []string) error {
 	client := getKernelClient(cmd)
 	svc := client.Browsers
-	b := BrowsersCmd{browsers: &svc, process: &svc.Process}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, process: &svc.Process}
 	return b.ProcessStdoutStream(cmd.Context(), BrowsersProcessStdoutStreamInput{Identifier: args[0], ProcessID: args[1]})
 }
 
@@ -4679,7 +4688,7 @@ func runBrowsersProcessResize(cmd *cobra.Command, args []string) error {
 	svc := client.Browsers
 	cols, _ := cmd.Flags().GetInt64("cols")
 	rows, _ := cmd.Flags().GetInt64("rows")
-	b := BrowsersCmd{browsers: &svc, process: &svc.Process}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, process: &svc.Process}
 	return b.ProcessResize(cmd.Context(), BrowsersProcessResizeInput{Identifier: args[0], ProcessID: args[1], Cols: cols, Rows: rows})
 }
 
@@ -4689,7 +4698,7 @@ func runBrowsersFSWatchStart(cmd *cobra.Command, args []string) error {
 	path, _ := cmd.Flags().GetString("path")
 	recursive, _ := cmd.Flags().GetBool("recursive")
 	output, _ := cmd.Flags().GetString("output")
-	b := BrowsersCmd{browsers: &svc, fsWatch: &svc.Fs.Watch}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, fsWatch: &svc.Fs.Watch}
 	return b.FSWatchStart(cmd.Context(), BrowsersFSWatchStartInput{
 		Identifier: args[0],
 		Path:       path,
@@ -4701,14 +4710,14 @@ func runBrowsersFSWatchStart(cmd *cobra.Command, args []string) error {
 func runBrowsersFSWatchStop(cmd *cobra.Command, args []string) error {
 	client := getKernelClient(cmd)
 	svc := client.Browsers
-	b := BrowsersCmd{browsers: &svc, fsWatch: &svc.Fs.Watch}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, fsWatch: &svc.Fs.Watch}
 	return b.FSWatchStop(cmd.Context(), BrowsersFSWatchStopInput{Identifier: args[0], WatchID: args[1]})
 }
 
 func runBrowsersFSWatchEvents(cmd *cobra.Command, args []string) error {
 	client := getKernelClient(cmd)
 	svc := client.Browsers
-	b := BrowsersCmd{browsers: &svc, fsWatch: &svc.Fs.Watch}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, fsWatch: &svc.Fs.Watch}
 	return b.FSWatchEvents(cmd.Context(), BrowsersFSWatchEventsInput{Identifier: args[0], WatchID: args[1]})
 }
 
@@ -4737,7 +4746,7 @@ func runBrowsersRepl(cmd *cobra.Command, args []string) error {
 	timeoutSec, _ := cmd.Flags().GetInt64("timeout-sec")
 	imageDir, _ := cmd.Flags().GetString("image-dir")
 	output, _ := cmd.Flags().GetString("output")
-	b := BrowsersCmd{browsers: &svc}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}}
 	return b.Repl(cmd.Context(), BrowsersReplInput{
 		Identifier: args[0],
 		Code:       strings.TrimSpace(code),
@@ -4753,7 +4762,7 @@ func runBrowsersFSNewDirectory(cmd *cobra.Command, args []string) error {
 	svc := client.Browsers
 	path, _ := cmd.Flags().GetString("path")
 	mode, _ := cmd.Flags().GetString("mode")
-	b := BrowsersCmd{browsers: &svc, fs: &svc.Fs}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, fs: &svc.Fs}
 	return b.FSNewDirectory(cmd.Context(), BrowsersFSNewDirInput{Identifier: args[0], Path: path, Mode: mode})
 }
 
@@ -4761,7 +4770,7 @@ func runBrowsersFSDeleteDirectory(cmd *cobra.Command, args []string) error {
 	client := getKernelClient(cmd)
 	svc := client.Browsers
 	path, _ := cmd.Flags().GetString("path")
-	b := BrowsersCmd{browsers: &svc, fs: &svc.Fs}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, fs: &svc.Fs}
 	return b.FSDeleteDirectory(cmd.Context(), BrowsersFSDeleteDirInput{Identifier: args[0], Path: path})
 }
 
@@ -4769,7 +4778,7 @@ func runBrowsersFSDeleteFile(cmd *cobra.Command, args []string) error {
 	client := getKernelClient(cmd)
 	svc := client.Browsers
 	path, _ := cmd.Flags().GetString("path")
-	b := BrowsersCmd{browsers: &svc, fs: &svc.Fs}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, fs: &svc.Fs}
 	return b.FSDeleteFile(cmd.Context(), BrowsersFSDeleteFileInput{Identifier: args[0], Path: path})
 }
 
@@ -4778,7 +4787,7 @@ func runBrowsersFSDownloadDirZip(cmd *cobra.Command, args []string) error {
 	svc := client.Browsers
 	path, _ := cmd.Flags().GetString("path")
 	out, _ := cmd.Flags().GetString("output")
-	b := BrowsersCmd{browsers: &svc, fs: &svc.Fs}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, fs: &svc.Fs}
 	return b.FSDownloadDirZip(cmd.Context(), BrowsersFSDownloadDirZipInput{Identifier: args[0], Path: path, Output: out})
 }
 
@@ -4787,7 +4796,7 @@ func runBrowsersFSFileInfo(cmd *cobra.Command, args []string) error {
 	svc := client.Browsers
 	path, _ := cmd.Flags().GetString("path")
 	output, _ := cmd.Flags().GetString("output")
-	b := BrowsersCmd{browsers: &svc, fs: &svc.Fs}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, fs: &svc.Fs}
 	return b.FSFileInfo(cmd.Context(), BrowsersFSFileInfoInput{Identifier: args[0], Path: path, Output: output})
 }
 
@@ -4796,7 +4805,7 @@ func runBrowsersFSListFiles(cmd *cobra.Command, args []string) error {
 	svc := client.Browsers
 	path, _ := cmd.Flags().GetString("path")
 	output, _ := cmd.Flags().GetString("output")
-	b := BrowsersCmd{browsers: &svc, fs: &svc.Fs}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, fs: &svc.Fs}
 	return b.FSListFiles(cmd.Context(), BrowsersFSListFilesInput{Identifier: args[0], Path: path, Output: output})
 }
 
@@ -4805,7 +4814,7 @@ func runBrowsersFSMove(cmd *cobra.Command, args []string) error {
 	svc := client.Browsers
 	src, _ := cmd.Flags().GetString("src")
 	dest, _ := cmd.Flags().GetString("dest")
-	b := BrowsersCmd{browsers: &svc, fs: &svc.Fs}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, fs: &svc.Fs}
 	return b.FSMove(cmd.Context(), BrowsersFSMoveInput{Identifier: args[0], SrcPath: src, DestPath: dest})
 }
 
@@ -4814,7 +4823,7 @@ func runBrowsersFSReadFile(cmd *cobra.Command, args []string) error {
 	svc := client.Browsers
 	path, _ := cmd.Flags().GetString("path")
 	out, _ := cmd.Flags().GetString("output")
-	b := BrowsersCmd{browsers: &svc, fs: &svc.Fs}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, fs: &svc.Fs}
 	return b.FSReadFile(cmd.Context(), BrowsersFSReadFileInput{Identifier: args[0], Path: path, Output: out})
 }
 
@@ -4825,7 +4834,7 @@ func runBrowsersFSSetPermissions(cmd *cobra.Command, args []string) error {
 	mode, _ := cmd.Flags().GetString("mode")
 	owner, _ := cmd.Flags().GetString("owner")
 	group, _ := cmd.Flags().GetString("group")
-	b := BrowsersCmd{browsers: &svc, fs: &svc.Fs}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, fs: &svc.Fs}
 	return b.FSSetPermissions(cmd.Context(), BrowsersFSSetPermsInput{Identifier: args[0], Path: path, Mode: mode, Owner: owner, Group: group})
 }
 
@@ -4851,7 +4860,7 @@ func runBrowsersFSUpload(cmd *cobra.Command, args []string) error {
 			Dest  string
 		}{Local: parts[0], Dest: parts[1]})
 	}
-	b := BrowsersCmd{browsers: &svc, fs: &svc.Fs}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, fs: &svc.Fs}
 	return b.FSUpload(cmd.Context(), BrowsersFSUploadInput{Identifier: args[0], Mappings: mappings, DestDir: destDir, Paths: paths})
 }
 
@@ -4860,7 +4869,7 @@ func runBrowsersFSUploadZip(cmd *cobra.Command, args []string) error {
 	svc := client.Browsers
 	zipPath, _ := cmd.Flags().GetString("zip")
 	destDir, _ := cmd.Flags().GetString("dest-dir")
-	b := BrowsersCmd{browsers: &svc, fs: &svc.Fs}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, fs: &svc.Fs}
 	return b.FSUploadZip(cmd.Context(), BrowsersFSUploadZipInput{Identifier: args[0], ZipPath: zipPath, DestDir: destDir})
 }
 
@@ -4870,14 +4879,14 @@ func runBrowsersFSWriteFile(cmd *cobra.Command, args []string) error {
 	path, _ := cmd.Flags().GetString("path")
 	mode, _ := cmd.Flags().GetString("mode")
 	input, _ := cmd.Flags().GetString("source")
-	b := BrowsersCmd{browsers: &svc, fs: &svc.Fs}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, fs: &svc.Fs}
 	return b.FSWriteFile(cmd.Context(), BrowsersFSWriteFileInput{Identifier: args[0], DestPath: path, Mode: mode, SourcePath: input})
 }
 
 func runBrowsersExtensionsUpload(cmd *cobra.Command, args []string) error {
 	client := getKernelClient(cmd)
 	svc := client.Browsers
-	b := BrowsersCmd{browsers: &svc}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}}
 	names, _ := cmd.Flags().GetStringArray("name")
 	return b.ExtensionsUpload(cmd.Context(), BrowsersExtensionsUploadInput{Identifier: args[0], ExtensionPaths: args[1:], ExtensionNames: names})
 }
@@ -4891,7 +4900,7 @@ func runBrowsersComputerClickMouse(cmd *cobra.Command, args []string) error {
 	button, _ := cmd.Flags().GetString("button")
 	clickType, _ := cmd.Flags().GetString("click-type")
 	holdKeys, _ := cmd.Flags().GetStringSlice("hold-key")
-	b := BrowsersCmd{browsers: &svc, computer: &svc.Computer}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, computer: &svc.Computer}
 	return b.ComputerClickMouse(cmd.Context(), BrowsersComputerClickMouseInput{Identifier: args[0], X: x, Y: y, NumClicks: numClicks, Button: button, ClickType: clickType, HoldKeys: holdKeys})
 }
 
@@ -4910,7 +4919,7 @@ func runBrowsersComputerMoveMouse(cmd *cobra.Command, args []string) error {
 		v, _ := cmd.Flags().GetInt64("duration-ms")
 		in.DurationMs = &v
 	}
-	b := BrowsersCmd{browsers: &svc, computer: &svc.Computer}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, computer: &svc.Computer}
 	return b.ComputerMoveMouse(cmd.Context(), in)
 }
 
@@ -4937,7 +4946,7 @@ func runBrowsersComputerScreenshot(cmd *cobra.Command, args []string) error {
 			return nil
 		}
 	}
-	b := BrowsersCmd{browsers: &svc, computer: &svc.Computer}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, computer: &svc.Computer}
 	return b.ComputerScreenshot(cmd.Context(), BrowsersComputerScreenshotInput{Identifier: args[0], X: x, Y: y, Width: w, Height: h, To: to, HasRegion: useRegion})
 }
 
@@ -4946,7 +4955,7 @@ func runBrowsersComputerTypeText(cmd *cobra.Command, args []string) error {
 	svc := client.Browsers
 	text, _ := cmd.Flags().GetString("text")
 	delay, _ := cmd.Flags().GetInt64("delay")
-	b := BrowsersCmd{browsers: &svc, computer: &svc.Computer}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, computer: &svc.Computer}
 	return b.ComputerTypeText(cmd.Context(), BrowsersComputerTypeTextInput{Identifier: args[0], Text: text, Delay: delay})
 }
 
@@ -4956,7 +4965,7 @@ func runBrowsersComputerPressKey(cmd *cobra.Command, args []string) error {
 	keys, _ := cmd.Flags().GetStringSlice("key")
 	duration, _ := cmd.Flags().GetInt64("duration")
 	holdKeys, _ := cmd.Flags().GetStringSlice("hold-key")
-	b := BrowsersCmd{browsers: &svc, computer: &svc.Computer}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, computer: &svc.Computer}
 	return b.ComputerPressKey(cmd.Context(), BrowsersComputerPressKeyInput{Identifier: args[0], Keys: keys, Duration: duration, HoldKeys: holdKeys})
 }
 
@@ -4970,7 +4979,7 @@ func runBrowsersComputerScroll(cmd *cobra.Command, args []string) error {
 	dxSet := cmd.Flags().Changed("delta-x")
 	dySet := cmd.Flags().Changed("delta-y")
 	holdKeys, _ := cmd.Flags().GetStringSlice("hold-key")
-	b := BrowsersCmd{browsers: &svc, computer: &svc.Computer}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, computer: &svc.Computer}
 	return b.ComputerScroll(cmd.Context(), BrowsersComputerScrollInput{Identifier: args[0], X: x, Y: y, DeltaX: dx, DeltaXSet: dxSet, DeltaY: dy, DeltaYSet: dySet, HoldKeys: holdKeys})
 }
 
@@ -5014,7 +5023,7 @@ func runBrowsersComputerDragMouse(cmd *cobra.Command, args []string) error {
 		v, _ := cmd.Flags().GetInt64("duration-ms")
 		in.DurationMs = &v
 	}
-	b := BrowsersCmd{browsers: &svc, computer: &svc.Computer}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, computer: &svc.Computer}
 	return b.ComputerDragMouse(cmd.Context(), in)
 }
 
@@ -5034,7 +5043,7 @@ func runBrowsersComputerSetCursor(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	b := BrowsersCmd{browsers: &svc, computer: &svc.Computer}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, computer: &svc.Computer}
 	return b.ComputerSetCursor(cmd.Context(), BrowsersComputerSetCursorInput{Identifier: args[0], Hidden: hidden})
 }
 
@@ -5043,7 +5052,7 @@ func runBrowsersComputerGetMousePosition(cmd *cobra.Command, args []string) erro
 	svc := client.Browsers
 	output, _ := cmd.Flags().GetString("output")
 
-	b := BrowsersCmd{browsers: &svc, computer: &svc.Computer}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, computer: &svc.Computer}
 	return b.ComputerGetMousePosition(cmd.Context(), BrowsersComputerGetMousePositionInput{Identifier: args[0], Output: output})
 }
 
@@ -5052,7 +5061,7 @@ func runBrowsersComputerBatch(cmd *cobra.Command, args []string) error {
 	svc := client.Browsers
 	actionsJSON, _ := cmd.Flags().GetString("actions")
 
-	b := BrowsersCmd{browsers: &svc, computer: &svc.Computer}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, computer: &svc.Computer}
 	return b.ComputerBatch(cmd.Context(), BrowsersComputerBatchInput{Identifier: args[0], ActionsJSON: actionsJSON})
 }
 
@@ -5061,7 +5070,7 @@ func runBrowsersComputerReadClipboard(cmd *cobra.Command, args []string) error {
 	svc := client.Browsers
 	output, _ := cmd.Flags().GetString("output")
 
-	b := BrowsersCmd{browsers: &svc, computer: &svc.Computer}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, computer: &svc.Computer}
 	return b.ComputerReadClipboard(cmd.Context(), BrowsersComputerReadClipboardInput{Identifier: args[0], Output: output})
 }
 
@@ -5070,7 +5079,7 @@ func runBrowsersComputerWriteClipboard(cmd *cobra.Command, args []string) error 
 	svc := client.Browsers
 	text, _ := cmd.Flags().GetString("text")
 
-	b := BrowsersCmd{browsers: &svc, computer: &svc.Computer}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, computer: &svc.Computer}
 	return b.ComputerWriteClipboard(cmd.Context(), BrowsersComputerWriteClipboardInput{Identifier: args[0], Text: text})
 }
 
@@ -5411,7 +5420,7 @@ func runBrowsersCurl(cmd *cobra.Command, args []string) error {
 	fail, _ := cmd.Flags().GetBool("fail")
 	silent, _ := cmd.Flags().GetBool("silent")
 
-	b := BrowsersCmd{browsers: &svc}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}}
 	return b.Curl(cmd.Context(), BrowsersCurlInput{
 		Identifier:       args[0],
 		URL:              args[1],

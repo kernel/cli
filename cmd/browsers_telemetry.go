@@ -604,7 +604,7 @@ func runBrowsersTelemetryStream(cmd *cobra.Command, args []string) error {
 	types, _ := cmd.Flags().GetStringSlice("types")
 	seq, _ := cmd.Flags().GetInt64("seq")
 	replay, _ := cmd.Flags().GetString("replay")
-	b := BrowsersCmd{browsers: &svc, telemetry: &svc.Telemetry}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, telemetry: &svc.Telemetry}
 	return b.TelemetryStream(cmd.Context(), BrowsersTelemetryStreamInput{
 		Identifier: args[0],
 		Categories: categories,
@@ -771,7 +771,7 @@ func runBrowsersTelemetryEvents(cmd *cobra.Command, args []string) error {
 	categories, _ := cmd.Flags().GetStringSlice("categories")
 	types, _ := cmd.Flags().GetStringSlice("types")
 	all, _ := cmd.Flags().GetBool("all")
-	b := BrowsersCmd{browsers: &svc, telemetry: &svc.Telemetry}
+	b := BrowsersCmd{browsers: sdkBrowsersService{&svc}, telemetry: &svc.Telemetry}
 	return b.TelemetryEvents(cmd.Context(), BrowsersTelemetryEventsInput{
 		Identifier: args[0],
 		Limit:      limit,
