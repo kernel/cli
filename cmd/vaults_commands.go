@@ -97,9 +97,9 @@ vault names, item keys, and project ownership are immutable.
 2. inspect wallets payment-methods for providers that advertise it before creating a purchase.
    for Link, select a payment method id explicitly. VGS wallets have no payment methods.
 3. attach the vault with browsers create --vault <id-or-name>; attachment is required for
-   authorizing a Link or Shop Pay card at a checkout and for every fill, including VGS.
-   the same applies to a Link payment_request. reach the final checkout page before
-   checkout-bound Link or Shop Pay authorization.
+   authorizing a KERNEL card/payment_request or VGS card, authorizing a Link card/payment_request
+   or Shop Pay card at a checkout, and for every fill, including VGS. reach the final
+   checkout page before checkout-bound Link or Shop Pay authorization.
 4. create a purchase with cards create (Link, AgentCard, KERNEL, Shop Pay, or VGS), or where
    enabled use payment-requests create for a Link or KERNEL purchase. pass --provider and --spec json.
    caller-supplied KERNEL card details and VGS card aliases are exceptions: pass the full
@@ -226,12 +226,13 @@ each vault has its own key; it is created on first request and may be cached.`,
 collect returns a time-scoped url for the full credential form without clearing values.
 authorize uses the existing purchase spec. invoke it only after explicit user approval
 and when the item advertises it. it does not take card-form fields or selectors.
-for a KERNEL or VGS card, use --browser-id without --page-url to name the browser
-that will pay. that browser must already have the vault attached. KERNEL tries to
-set up the card vault's proxy as soon as the card is ready if the cardholder enters
-a fresh CVC on a KERNEL card's encrypting form or the VGS card's browser egress
-chains through its proxy. when possible, authorize and check with 'kernel vaults
-items get' until fill is advertised before opening the payment step. if the step
+for a KERNEL card/payment_request or VGS card, --browser-id (without --page-url) is required on initial
+authorization to name the browser that will pay; omit --browser-id when re-checking an
+already-dispatched pending_authorization item. that browser must already have the vault
+attached. KERNEL tries to set up the card vault's proxy as soon as the card is ready if
+the cardholder enters a fresh CVC on a KERNEL card's encrypting form or the VGS card's
+browser egress chains through its proxy. when possible, authorize and check with 'kernel
+vaults items get' until fill is advertised before opening the payment step. if the step
 is already open, reload or re-enter it once fill is advertised. other cards, VGS
 browsers without proxy chaining, and failed early routing use the proxy at the
 first fill. for Link cards or payment requests and Shop Pay cards, use --browser-id
@@ -402,7 +403,7 @@ JSON
   kernel vaults items invoke user-vault login webmcp_invoke --spec-file - <<'JSON'
 {"browser_id":"<browser-id>","tool_ref":"<tool-ref>","page_url":"https://example.com/login","input":{"email":null,"password":null},"bindings":[{"field":"email","input_path":"/email"},{"field":"password","input_path":"/password"}]}
 JSON
-  kernel vaults items invoke checkout order-1 authorize --open
+  kernel vaults items invoke checkout order-1 authorize --browser-id <browser-id> --open
   kernel vaults items invoke checkout order-1 authorize --browser-id <browser-id> --page-url https://shop.example/checkout
   kernel vaults items invoke checkout order-1 fill --params '{"browser_id":"<browser-id>","page_url":"https://shop.example/checkout"}' -o json
   kernel vaults items invoke user-vault github 1pw_create_access_request --params '{"reason":"Sign in to GitHub"}'
@@ -465,7 +466,7 @@ JSON
 	invoke.Flags().String("spec-file", "", "operation parameters json file (use '-' for stdin; maximum 128 KiB)")
 	invoke.MarkFlagsMutuallyExclusive("params", "spec-file")
 	invoke.Flags().Bool("open", false, "open a returned https action url; cardholder links are human-only, agents must share privately")
-	invoke.Flags().String("browser-id", "", "browser session id, not a reusable name; used by authorize (alone for KERNEL or VGS cards, with --page-url for Link or Shop Pay) and passkey operations")
+	invoke.Flags().String("browser-id", "", "browser session id, not a reusable name; required on initial authorize for KERNEL cards/payment_request items and VGS cards (without --page-url), paired with --page-url for Link or Shop Pay authorize, and used by passkey operations")
 	invoke.Flags().String("page-url", "", "Link or Shop Pay authorize only: exact current top-level checkout url open in --browser-id")
 	invoke.Flags().String("field", "", "passkey field to arm, receive a registration, or disarm; arm/register require it when ambiguous, while disarm omits it to affect every field")
 	invoke.Flags().String("enrollment", "", "add_payment_method enrollment flow: hosted (default, cardholder link) or server (issuer backend ingest url)")

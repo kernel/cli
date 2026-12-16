@@ -111,7 +111,7 @@ func TestKernelCardCreateAuthorizeAndApproval(t *testing.T) {
 			assert.Equal(t, "/vaults/checkout/items/order-1/operations", r.URL.Path)
 			body, err := io.ReadAll(r.Body)
 			require.NoError(t, err)
-			assert.JSONEq(t, `{"type":"authorize"}`, string(body))
+			assert.JSONEq(t, `{"type":"authorize","browser_id":"browser-1"}`, string(body))
 			response = strings.TrimSuffix(kernelCardFixture, "}") + `,"action":{"name":"spend_approval","url":"https://vault.example/approve?state=opaque"}}`
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -126,7 +126,7 @@ func TestKernelCardCreateAuthorizeAndApproval(t *testing.T) {
 	assert.Contains(t, out, `"token_last4": "5678"`)
 	assert.NotContains(t, out+human, "4111111111111111")
 	assert.Equal(t, 1, calls, "creation must not authorize")
-	out, _, err = executeVaultCommand(t, client, "vaults", "items", "invoke", "checkout", "order-1", "authorize", "-o", "json")
+	out, _, err = executeVaultCommand(t, client, "vaults", "items", "invoke", "checkout", "order-1", "authorize", "--browser-id", "browser-1", "-o", "json")
 	require.NoError(t, err)
 	assert.Contains(t, out, `"spend_approval"`)
 	assert.Contains(t, out, "https://vault.example/approve?state=opaque")
@@ -185,11 +185,41 @@ func TestKernelCardGuidance(t *testing.T) {
 	})
 	_, human, err := executeVaultCommand(t, client, "vaults", "items", "get", "checkout", "order-1")
 	require.NoError(t, err)
-	for _, want := range []string{"report one observed merchant outcome only when confirm_transaction is advertised", "unknown means no reliable merchant outcome", "no stored billing fields", "billing_* returns field_unavailable", "enter billing details on the merchant page"} {
+	for _, want := range []string{"report one observed merchant outcome only when confirm_transaction is advertised", "unknown means no reliable merchant outcome", "no stored billing fields", "billing_* returns field_unavailable", "enter billing details on the merchant page", "invoke: kernel vaults items invoke --browser-id '<browser-session-id>' -- checkout order-1 authorize"} {
 		assert.Contains(t, human, want)
 	}
 	assert.NotContains(t, human, "does not observe merchant charges")
 	assert.NotContains(t, human, "never replace an item in recovery_required")
+}
+
+func TestKernelPendingAuthorizeHintOmitsBrowserID(t *testing.T) {
+	t.Setenv("KERNEL_PROJECT", "")
+	pending := strings.Replace(kernelCardFixture, `"status":"requested"`, `"status":"pending_authorization"`, 1)
+	client := vaultTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, pending)
+	})
+	_, human, err := executeVaultCommand(t, client, "vaults", "items", "get", "checkout", "order-1")
+	require.NoError(t, err)
+	assert.Contains(t, human, "invoke: kernel vaults items invoke -- checkout order-1 authorize")
+	assert.NotContains(t, human, "--browser-id")
+
+	// Requested KERNEL payment_request includes --browser-id in the invoke hint,
+	// and a VGS card advertising authorize always includes --browser-id (even when pending).
+	for name, fixture := range map[string]string{
+		"kernel payment_request": kernelPaymentRequestFixture,
+		"vgs pending card":       strings.Replace(vgsRequestedCardFixture, `"status":"requested"`, `"status":"pending_authorization"`, 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := vaultTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, fixture)
+			})
+			_, out, err := executeVaultCommand(t, c, "vaults", "items", "get", "checkout", "order-1")
+			require.NoError(t, err)
+			assert.Contains(t, out, "invoke: kernel vaults items invoke --browser-id '<browser-session-id>' -- checkout order-1 authorize")
+		})
+	}
 }
 
 func TestKernelCardUpdateRejectedLocally(t *testing.T) {

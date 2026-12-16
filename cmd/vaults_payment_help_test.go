@@ -17,7 +17,7 @@ func TestVaultPaymentHelpProviderBoundaries(t *testing.T) {
 		{
 			name: "vaults",
 			want: []string{
-				"attachment is required for authorizing a Link or Shop Pay card at a checkout and for every fill, including VGS",
+				"attachment is required for authorizing a KERNEL card/payment_request or VGS card, authorizing a Link card/payment_request or Shop Pay card at a checkout, and for every fill, including VGS",
 				"ready Link, KERNEL, Shop Pay, and VGS cards use only advertised fill",
 				"VGS outbound proxy replaces",
 				"the CLI never receives the card",
@@ -41,6 +41,8 @@ func TestVaultPaymentHelpProviderBoundaries(t *testing.T) {
 			name: "items invoke",
 			path: []string{"items", "invoke"},
 			want: []string{
+				"for a KERNEL card/payment_request or VGS card, --browser-id (without --page-url) is required on initial authorization",
+				"omit --browser-id when re-checking an already-dispatched pending_authorization item",
 				"the vault must already be attached to the browser",
 				"fill is available for credential items and ready Link, KERNEL, Shop Pay, or VGS cards when advertised, not AgentCard",
 				"Link, KERNEL, and Shop Pay cards do not expose aliases or support egress substitution",

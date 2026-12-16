@@ -214,11 +214,11 @@ func TestVaultVgsAuthorizeAndReadyGuidance(t *testing.T) {
 		assert.Equal(t, "/vaults/checkout/items/vgs-order/operations", r.URL.Path)
 		body, err := io.ReadAll(r.Body)
 		require.NoError(t, err)
-		assert.JSONEq(t, `{"type":"authorize"}`, string(body))
+		assert.JSONEq(t, `{"type":"authorize","browser_id":"browser-1"}`, string(body))
 		_, _ = io.WriteString(w, vgsReadyCardFixture)
 	})
 
-	out, human, err := executeVaultInputCommand(t, client, "", "vaults", "items", "invoke", "checkout", "vgs-order", "authorize")
+	out, human, err := executeVaultInputCommand(t, client, "", "vaults", "items", "invoke", "checkout", "vgs-order", "authorize", "--browser-id", "browser-1")
 	require.NoError(t, err)
 	assert.Empty(t, out)
 	assert.Equal(t, 2, calls)
@@ -228,4 +228,15 @@ func TestVaultVgsAuthorizeAndReadyGuidance(t *testing.T) {
 	assert.Contains(t, human, "https://www.example.com/checkout")
 	assert.Contains(t, human, "card last4")
 	assert.Contains(t, human, "4242")
+}
+
+func TestVaultVgsRequestedHintIncludesBrowserID(t *testing.T) {
+	t.Setenv("KERNEL_PROJECT", "")
+	client := vaultTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, vgsRequestedCardFixture)
+	})
+	_, human, err := executeVaultInputCommand(t, client, "", "vaults", "items", "get", "checkout", "vgs-order")
+	require.NoError(t, err)
+	assert.Contains(t, human, "invoke: kernel vaults items invoke --browser-id '<browser-session-id>' -- checkout vgs-order authorize")
 }
