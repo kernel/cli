@@ -57,6 +57,13 @@ const telemetryCategoryFlagHelp = "Default categories: control, connection, syst
 
 const networkTelemetryVaultHelp = "Network telemetry stays off on a browser linked to a vault with 1Password items, even if requested."
 
+const pageCrashTelemetryHelp = `The page_crashed event reports a renderer crash while the browser itself stays
+running. Capture it with --telemetry=page on the browser. In --output=json,
+source.metadata includes target_id and target_type, plus cdp_session_id if a
+CDP session is attached. Chrome may also report data.status (for example,
+crashed, killed, or oom) and data.error_code. On Linux, the code is typically a
+POSIX signal number, or 0 when Chrome has no specific code.`
+
 // parseTelemetryCategories parses a comma-separated list of category overrides.
 // A bare name enables the category. Omitted categories keep their defaults or
 // existing values, depending on the endpoint.
