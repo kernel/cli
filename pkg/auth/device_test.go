@@ -1598,4 +1598,3 @@ func TestProjectLimitedLoginRefreshesAgainstOverriddenIssuer(t *testing.T) {
 		t.Fatalf("Projects after the grant is narrowed = %q, want %q", got, want)
 	}
 }
-
