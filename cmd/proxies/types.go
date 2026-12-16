@@ -14,13 +14,28 @@ import (
 const proxyTypeDatacenter = "datacenter"
 
 // ProxyService defines the subset of the Kernel SDK proxy client that we use.
+// List returns one page of proxies without the SDK's page type, so the CLI
+// keeps compiling when the SDK changes how proxies.list paginates.
 type ProxyService interface {
-	List(ctx context.Context, query kernel.ProxyListParams, opts ...option.RequestOption) (res *pagination.OffsetPagination[kernel.ProxyListResponse], err error)
+	List(ctx context.Context, query kernel.ProxyListParams, opts ...option.RequestOption) ([]kernel.ProxyListResponse, error)
 	Get(ctx context.Context, id string, opts ...option.RequestOption) (res *kernel.ProxyGetResponse, err error)
 	New(ctx context.Context, body kernel.ProxyNewParams, opts ...option.RequestOption) (res *kernel.ProxyNewResponse, err error)
 	Update(ctx context.Context, id string, body kernel.ProxyUpdateParams, opts ...option.RequestOption) (res *kernel.ProxyUpdateResponse, err error)
 	Delete(ctx context.Context, id string, opts ...option.RequestOption) (err error)
 	Check(ctx context.Context, id string, body kernel.ProxyCheckParams, opts ...option.RequestOption) (res *kernel.ProxyCheckResponse, err error)
+}
+
+// sdkProxyService adapts the SDK proxy client to ProxyService.
+type sdkProxyService struct {
+	*kernel.ProxyService
+}
+
+func (s sdkProxyService) List(ctx context.Context, query kernel.ProxyListParams, opts ...option.RequestOption) ([]kernel.ProxyListResponse, error) {
+	page, err := s.ProxyService.List(ctx, query, opts...)
+	if err != nil || page == nil {
+		return nil, err
+	}
+	return page.Items, nil
 }
 
 // ProxyIPService defines the subset of the Kernel SDK reserved proxy IP client

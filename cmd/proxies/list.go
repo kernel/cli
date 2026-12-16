@@ -37,14 +37,9 @@ func (p ProxyCmd) List(ctx context.Context, in ProxyListInput) error {
 	if in.Offset > 0 {
 		params.Offset = kernel.Int(int64(in.Offset))
 	}
-	page, err := p.proxies.List(ctx, params)
+	items, err := p.proxies.List(ctx, params)
 	if err != nil {
 		return util.CleanedUpSdkError{Err: err}
-	}
-
-	var items []kernel.ProxyListResponse
-	if page != nil {
-		items = page.Items
 	}
 
 	if in.Output == "json" {
@@ -177,6 +172,6 @@ func runProxiesList(cmd *cobra.Command, args []string) error {
 	limit, _ := cmd.Flags().GetInt("limit")
 	offset, _ := cmd.Flags().GetInt("offset")
 	svc := client.Proxies
-	p := ProxyCmd{proxies: &svc}
+	p := ProxyCmd{proxies: sdkProxyService{&svc}}
 	return p.List(cmd.Context(), ProxyListInput{Name: name, Query: query, IPAddress: ipAddress, Limit: limit, Offset: offset, Output: output})
 }

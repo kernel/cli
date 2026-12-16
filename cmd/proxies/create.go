@@ -239,7 +239,7 @@ func runProxiesCreate(cmd *cobra.Command, args []string) error {
 	output, _ := cmd.Flags().GetString("output")
 
 	svc := client.Proxies
-	p := ProxyCmd{proxies: &svc}
+	p := ProxyCmd{proxies: sdkProxyService{&svc}}
 	return p.Create(cmd.Context(), ProxyCreateInput{
 		Name:         name,
 		Type:         proxyType,
