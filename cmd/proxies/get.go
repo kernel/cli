@@ -143,7 +143,6 @@ func getProxyConfigRows(proxy *kernel.ProxyGetResponse) [][]string {
 func runProxiesGet(cmd *cobra.Command, args []string) error {
 	client := util.GetKernelClient(cmd)
 	output, _ := cmd.Flags().GetString("output")
-	svc := client.Proxies
-	p := ProxyCmd{proxies: sdkProxyService{&svc}}
+	p := ProxyCmd{proxies: &client.Proxies}
 	return p.Get(cmd.Context(), ProxyGetInput{ID: args[0], Output: output})
 }

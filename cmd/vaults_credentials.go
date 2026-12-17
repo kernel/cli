@@ -179,10 +179,19 @@ user-facing collection form renders that order unchanged. definitions accept a s
 name and an optional non-secret human-readable label; forms fall back to name. updates,
 state, and browser fills always use name; passkey operations use the same name. field
 types are text, email, password, totp, and passkey; definitions also accept required,
-sensitive, and value. text, email, and password have form inputs. totp and passkey do
-not, so both KERNEL-hosted and customer-hosted collection forms omit them.
+sensitive, and value. text, email, password, and totp have form inputs. both
+KERNEL-hosted and customer-hosted collection forms omit passkeys.
 custom collection web apps that encrypt in the browser may send encrypted_value (a
 compact jwe to the key from vaults get-encryption-key) instead of value; never both.
+for totp in --spec-file, value is a nonempty, canonical RFC 4648 Base32 seed
+(case-insensitive, optional trailing padding), not a setup link or a current code.
+the collection form accepts a seed of 16–103 Base32 characters as a setup key
+(spaces and dashes are allowed) or in an otpauth://totp link. it shows whether a
+seed is already saved; leaving the field blank keeps it. to save a new seed, the
+user confirms the displayed code with the current code from their authenticator.
+KERNEL-hosted forms verify the code for the current or an adjacent 30-second window
+and save nothing if it does not match. only HMAC-SHA1, six digits, and a 30-second
+period are supported. forms reject HOTP and links that request other settings.
 a passkey value is a json-encoded FIDO Credential Exchange Format object with unpadded
 base64url credentialId, a userHandle of at most 64 bytes, a PKCS#8 ECDSA P-256 private
 key, a lowercase rpId domain, and optional username and userDisplayName. other CXF
@@ -198,9 +207,10 @@ set sensitive:false explicitly for ordinary usernames and email addresses.
 reserve sensitive:true for secrets such as passwords, api tokens, totp seeds, and
 passkeys. password, totp, and passkey must be sensitive. omitted sensitive defaults to
 true for safety. omit required form-supported values to receive a collection url to
-present to the user; an empty required totp or passkey cannot be collected in that form.
+present to the user. a required passkey needs a value because the form cannot collect it.
 poll items get --wait 60 until state.status is ready. then choose an advertised operation:
-- ordinary web forms: items invoke fill writes field values without submitting.
+- ordinary web forms: items invoke fill writes field values without submitting. for
+  totp, it fills a current RFC 6238 code including leading zeros, never the seed.
 - passkeys: invoke register_passkey to create one in an empty field, arm_passkey to
   answer matching sign-in requests, and disarm_passkey as soon as the task is done.
 - live WebMCP tool: when webmcp_invoke is advertised, run browsers webmcp list, then
@@ -209,7 +219,8 @@ poll items get --wait 60 until state.status is ready. then choose an advertised 
   side effects, and its output may include the supplied values.
 fill never submits, so a retry is safe. retry only after checking the page, and never in an automatic loop.
 ready means populated, not a successful login. an agent controlling the browser
-can read filled values. totp seeds and passkeys must not be collected through the hosted form.
+can read filled values. have the user enter TOTP setup details only in the collection
+form, not in chat or shell arguments.
 get/list output includes definitions, has_value, and explicitly non-sensitive text/email values.
 sensitive values and totp seeds are omitted.
 collection urls are bearer credentials: share only with the intended user.
@@ -260,14 +271,17 @@ update applies to KERNEL-hosted credentials only. pass --spec-file or change the
 with --domain. to clear the domain, pass --domain "" or set domain to an empty string in
 --spec-file. omit the domain from both inputs to leave it unchanged.
 update spec fields are an object keyed by field name, not the ordered array used on create.
-update preserves omitted fields, replaces nonempty string values (value, or encrypted_value
-from a browser-encrypting collection app), and clears supported values with null or an empty
-string. clearing a required text/email/password field returns pending_collection; clearing a
-required totp or passkey returns an error because the hosted form cannot collect it.
-use add_fields to append definitions and set their values in fields in the same update;
-new required totp or passkey fields need a value. remove_fields deletes named definitions
-and their values; unknown names are rejected. at least one and no more than 32 fields
-with unique names must remain. do not automatically retry version conflicts.`
+update preserves omitted fields, replaces nonempty string values (up to 16 KiB in UTF-8,
+using value or encrypted_value from a browser-encrypting collection app), and clears
+supported values with null or an empty string. clearing a required text, email, password,
+or totp field reopens collection; clearing an optional field does not prevent readiness.
+clearing a required passkey is rejected because the form cannot collect it.
+use add_fields to append definitions and set their values in fields in the same update.
+a new required passkey needs a value; a new required totp without one leaves the item
+pending_collection until a user completes the form or a later update sets the seed.
+remove_fields deletes named definitions and their values; unknown names are rejected.
+at least one and no more than 32 fields with unique names must remain. do not automatically
+retry version conflicts.`
 			domainUsage += "; pass an empty string to clear it"
 			cmd.Flags().Int64("version", 0, "expected version from items get (required; never auto-refreshed)")
 			_ = cmd.MarkFlagRequired("version")
@@ -293,7 +307,7 @@ JSON`
 		if !update {
 			specFileUsage = "credential spec json file (supports pre-approved 1Password access_request_id/resolved; use '-' for stdin; maximum 128 KiB)"
 		}
-		cmd.Flags().String("spec-file", "", specFileUsage)
+		cmd.Flags().String("spec-file", "", specFileUsage+"; supply TOTP values as Base32 seeds, not current codes or setup links")
 		cmd.Flags().String("domain", "", domainUsage)
 		if update {
 			cmd.MarkFlagsOneRequired("spec-file", "domain")

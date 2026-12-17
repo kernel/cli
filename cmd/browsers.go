@@ -434,8 +434,7 @@ func formatPrivateHosts(network kernel.BrowserNetworkConfig) string {
 	return strings.Join(network.PrivateHosts, ", ")
 }
 
-// browserLocationRows shows the effective timezone and locale with whether each
-// is the session's override or the browser region's default.
+// browserLocationRows shows the effective timezone and locale and their sources.
 func browserLocationRows(location kernel.BrowserLocation) [][]string {
 	if location.Timezone == "" && location.Locale == "" {
 		return nil
@@ -1545,13 +1544,13 @@ func (b BrowsersCmd) Update(ctx context.Context, in BrowsersUpdateInput) error {
 		return fmt.Errorf("cannot specify both --timezone and --clear-timezone")
 	}
 	if in.SetTimezone && in.Timezone == "" {
-		return fmt.Errorf("--timezone requires a non-empty value; use --clear-timezone to go back to the browser region's default")
+		return fmt.Errorf("--timezone requires a non-empty value; use --clear-timezone to remove the override")
 	}
 	if in.SetLocale && in.ClearLocale {
 		return fmt.Errorf("cannot specify both --locale and --clear-locale")
 	}
 	if in.SetLocale && in.Locale == "" {
-		return fmt.Errorf("--locale requires a non-empty value; use --clear-locale to go back to the browser region's default")
+		return fmt.Errorf("--locale requires a non-empty value; use --clear-locale to remove the override")
 	}
 
 	hasProxyChange := proxySel.set()
@@ -1634,8 +1633,7 @@ func (b BrowsersCmd) Update(ctx context.Context, in BrowsersUpdateInput) error {
 		params.StartURL = kernel.String(in.StartURL)
 	}
 
-	// Handle location changes. Null clears an override so the browser uses its
-	// region's default.
+	// Null clears an override so the browser can fall back to its proxy or region.
 	if in.ClearTimezone {
 		params.Location.Timezone = param.Null[string]()
 	} else if in.SetTimezone {
@@ -3440,10 +3438,13 @@ including Start-Up trials. Other plans get insufficient_plan. macOS browsers are
 headful and run only in us-east. Creation can fail with
 platform_unavailable when no macOS capacity is configured. On macOS, the command
 reports unsupported_configuration and lists the offending options if you set
---headless=true, --memory, --gpu, --video-memory, --profile-id, --profile-name,
---fingerprint-os, --bandwidth-download-mbps, --bandwidth-upload-mbps,
+--headless=true, --memory, --gpu, --video-memory, --fingerprint-os,
+--bandwidth-download-mbps, --bandwidth-upload-mbps,
 --standby-idle-timeout-seconds, or a --region other than us-east.
---locale and --timezone overrides do not change placement.
+--locale and --timezone overrides do not change placement. For each override you
+omit, the browser uses the managed proxy's configured location when available,
+or the browser region's default. --start-url navigation is best-effort and is
+attempted after location settings are applied.
 
 On Linux, omitting --viewport uses the browser image's default (1920x1080 at
 25 Hz, or 60 Hz for GPU browsers). When you supply dimensions without @RATE,
@@ -3509,6 +3510,9 @@ var browsersGetCmd = &cobra.Command{
 	Use:   "get <id-or-name>",
 	Short: "Get detailed information about a browser session by ID or name",
 	Long: `Retrieve and display a browser session's configuration, URLs, and status.
+
+The timezone and locale each show their source: a session override (override),
+the proxy's configured location (proxy), or the browser region's default (default).
 
 The standby idle timeout measures how long the browser waits after its last
 connection closes before entering standby. It is omitted when the browser uses
@@ -3601,16 +3605,20 @@ Notes:
     It is available on browsers created with challenge handling enabled and on macOS browsers. Omit it
     to leave the setting unchanged.
   - Use only one proxy flag. --proxy-mode=auto restores automatic egress after a selected proxy.
-    Changing the proxy does not change challenge handling.
+    Changing the proxy does not change challenge handling. If a proxy change affects the
+    browser's location, the location applies before the new proxy is saved. Traffic switches
+    asynchronously. If you see browser_location_unconfirmed, use 'kernel browsers create'
+    to start a new browser. If applying a saved override fails without a proxy change,
+    retry the location update.
   - Bandwidth limits can't be changed on macOS or pooled browsers. If the browser can't apply a change
     right now, retry later. The limits don't appear in browser command output.
   - Profiles can only be loaded into sessions that don't already have a profile.
   - --start-url navigation is best-effort: the update succeeds even if the page fails to load.
   - --start-url combined with --profile-id/--profile-name overrides the profile's restored tabs.
   - --tag replaces the entire tag set (it is not merged with existing tags).
-  - --timezone and --locale apply without restarting the browser. --clear-timezone and
-    --clear-locale go back to the browser region's default. Omit a flag to leave that field unchanged.
-    --start-url in the same update opens once the new location applies.
+  - Use --timezone or --locale to replace an override. Omit the flag to keep that override.
+    Use --clear-timezone or --clear-locale to use the proxy-derived value when available,
+    or the browser region's default.
   - --allowed-host replaces an existing allowlist only; it cannot add one to a browser created
     without one. Omit to leave the list unchanged; an empty list is invalid.
   - --clear-allowed-hosts removes the allowlist and returns to unfiltered egress. Once removed,
@@ -3702,10 +3710,10 @@ func init() {
 	browsersUpdateCmd.Flags().Bool("clear-allowed-hosts", false, "Remove the egress allowlist and return to unfiltered egress; an allowlist cannot be added back to this browser")
 	browsersUpdateCmd.Flags().String("expected-allowlist-revision", "", "Optimistic concurrency precondition from the last browser response's network.allowlist_state.revision; requires --mutation-id and an allowlist change")
 	browsersUpdateCmd.Flags().String("mutation-id", "", "Unique ID for this conditional allowlist update; requires --expected-allowlist-revision. Reuse it with the same revision and payload when retrying an uncertain update")
-	browsersUpdateCmd.Flags().String("timezone", "", "Set the session timezone (IANA, e.g. America/Los_Angeles) (mutually exclusive with --clear-timezone)")
-	browsersUpdateCmd.Flags().Bool("clear-timezone", false, "Clear the session timezone override and use the browser region's default")
-	browsersUpdateCmd.Flags().String("locale", "", "Set the session locale used for languages and date and number formatting (BCP 47, e.g. de-DE) (mutually exclusive with --clear-locale)")
-	browsersUpdateCmd.Flags().Bool("clear-locale", false, "Clear the session locale override and use the browser region's default")
+	browsersUpdateCmd.Flags().String("timezone", "", "Replace the session's IANA timezone override (e.g. America/Los_Angeles); omit to keep it (mutually exclusive with --clear-timezone)")
+	browsersUpdateCmd.Flags().Bool("clear-timezone", false, "Clear the timezone override; use the proxy-derived timezone if available, otherwise the browser region's default")
+	browsersUpdateCmd.Flags().String("locale", "", "Replace the session's supported canonical BCP 47 locale override (e.g. de-DE); omit to keep it (mutually exclusive with --clear-locale)")
+	browsersUpdateCmd.Flags().Bool("clear-locale", false, "Clear the locale override; use the proxy-derived locale if available, otherwise the browser region's default")
 	browsersUpdateCmd.Flags().String("start-url", "", "Navigate the browser to this URL after applying the update. Overrides the restored tabs when a profile is loaded in the same update. Navigation is best-effort, so failures do not fail the update")
 
 	browsersCmd.AddCommand(browsersListCmd)
@@ -4031,10 +4039,10 @@ unrestricted code execution inside the browser VM and is not sandboxed.`,
 	browsersCreateCmd.Flags().StringSlice("private-host", nil, "Destinations the browser reaches directly through its own network instead of Kernel-managed egress, for private hosts on a VPN or tunnel the session joins (repeat or comma-separated, max 32). Accepts hostname patterns ('*.example.ts.net'), IPs ('10.1.30.63', '[fd00::1]'), and private CIDRs ('100.64.0.0/10'). Replaces the default private ranges (RFC1918, 100.64.0.0/10, fc00::/7); omit to keep them. Fixed once the session is created")
 	browsersCreateCmd.Flags().StringSlice("allowed-host", nil, "Set an egress allowlist at creation: the only destinations the browser may reach through Kernel-managed egress (repeat or comma-separated, max 100); anything else is refused with a 403 (network_policy_denied). Filters Kernel-managed egress only, not all browser VM traffic. Accepts exact hostnames ('example.com'), a leading wildcard matching subdomains only ('*.example.com'), public IPs ('8.8.8.8', '[2001:4860:4860::8888]'), and public CIDRs ('8.8.4.0/24'). No ports, paths, or schemes. --start-url must be allowed. Omit for unfiltered egress; an empty list is invalid. Requires proxy v3; cannot be combined with --pool-id or --pool-name, even with --yes. An existing list can be replaced or removed with 'browsers update'; it cannot be added later if omitted at creation or removed")
 	browsersCreateCmd.Flags().StringArray("proxy-route", nil, "Route HOST[,HOST...]=PROXY through a proxy (repeatable, max 10 routes and 50 hosts per route). PROXY is an ID by default; use id:ID or name:NAME explicitly. Exact hosts beat wildcards (longer suffixes win); *.example.com excludes example.com. Unmatched hosts use --proxy-* or default egress. Routes also apply to start_url and other setup traffic. Create-only")
-	browsersCreateCmd.Flags().String("start-url", "", "Initial page to open on launch")
+	browsersCreateCmd.Flags().String("start-url", "", "Initial page to open after applying location settings (best-effort)")
 	browsersCreateCmd.Flags().Bool("start-replay", false, "Start replay recording when the browser is created or acquired; with --pool-id or --pool-name, overrides the pool's configured default")
-	browsersCreateCmd.Flags().String("timezone", "", "Session timezone (IANA, e.g. Europe/Berlin); defaults to the browser region's timezone")
-	browsersCreateCmd.Flags().String("locale", "", "Session locale used for languages and date and number formatting (BCP 47, e.g. de-DE); defaults to the browser region's locale")
+	browsersCreateCmd.Flags().String("timezone", "", "Session timezone override (IANA, e.g. Europe/Berlin); omit to use the managed proxy's timezone if available, otherwise the browser region's default")
+	browsersCreateCmd.Flags().String("locale", "", "Session locale override (supported canonical BCP 47, e.g. de-DE); omit to use the managed proxy's locale if available, otherwise the browser region's default")
 	browsersCreateCmd.Flags().StringSlice("extension", []string{}, "Extension IDs or names to load (repeatable; may be passed multiple times or comma-separated)")
 	browsersCreateCmd.Flags().String("viewport", "", browserViewportFlagHelp)
 	browsersCreateCmd.Flags().Bool("viewport-interactive", false, "Interactively choose a viewport preset for the browser's host OS")
