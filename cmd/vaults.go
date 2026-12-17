@@ -52,8 +52,14 @@ func (c VaultsCmd) Get(ctx context.Context, vault, output string) error {
 	return printVault(v, output)
 }
 
-func (c VaultsCmd) GetEncryptionKey(ctx context.Context, vault, output string) error {
-	k, err := c.vaults.GetEncryptionKey(ctx, vault, option.WithMaxRetries(0))
+func (c VaultsCmd) GetEncryptionKey(ctx context.Context, vault, alg, output string) error {
+	params := kernel.VaultGetEncryptionKeyParams{Alg: kernel.VaultGetEncryptionKeyParamsAlg(alg)}
+	switch params.Alg {
+	case "", kernel.VaultGetEncryptionKeyParamsAlgEcdhEs, kernel.VaultGetEncryptionKeyParamsAlgRsaOaep256:
+	default:
+		return fmt.Errorf("invalid --alg value %q: must be ECDH-ES or RSA-OAEP-256", alg)
+	}
+	k, err := c.vaults.GetEncryptionKey(ctx, vault, params, option.WithMaxRetries(0))
 	if err != nil {
 		return util.CleanedUpSdkError{Err: err}
 	}
