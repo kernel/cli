@@ -3,12 +3,15 @@ package proxies
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/kernel/cli/pkg/table"
 	"github.com/kernel/cli/pkg/util"
 	"github.com/kernel/kernel-go-sdk"
+	"github.com/kernel/kernel-go-sdk/option"
 	"github.com/pterm/pterm"
+	"github.com/samber/lo"
 	"github.com/spf13/cobra"
 )
 
@@ -34,28 +37,65 @@ func (p ProxyCmd) List(ctx context.Context, in ProxyListInput) error {
 	if in.Limit > 0 {
 		params.Limit = kernel.Int(int64(in.Limit))
 	}
-	if in.Offset > 0 {
+	if in.PageToken != "" {
+		params.PageToken = kernel.String(in.PageToken)
+	} else if in.Offset > 0 {
 		params.Offset = kernel.Int(int64(in.Offset))
 	}
-	items, err := p.proxies.List(ctx, params)
+
+	var response *http.Response
+	page, err := p.proxies.List(ctx, params, option.WithResponseInto(&response))
 	if err != nil {
 		return util.CleanedUpSdkError{Err: err}
 	}
+	var items []kernel.ProxyListResponse
+	if page != nil {
+		items = page.Items
+	}
 
 	if in.Output == "json" {
-		if len(items) == 0 {
-			fmt.Println("[]")
-			return nil
-		}
 		return util.PrintPrettyJSONSlice(items)
 	}
 
-	if len(items) == 0 {
-		pterm.Info.Println("No proxy configurations found")
-		return nil
+	// A cursor can continue even if the current page has no matching items.
+	var nextToken string
+	if response != nil {
+		nextToken = response.Header.Get("X-Next-Page-Token")
 	}
+	if len(items) > 0 {
+		printProxyListTable(items)
+	} else if nextToken != "" {
+		pterm.Info.Println("No proxy configurations on this page")
+	} else {
+		pterm.Info.Println("No proxy configurations found")
+	}
+	pterm.Printf("Items this page: %d Has more: %s\n", len(items), lo.Ternary(nextToken != "", "yes", "no"))
+	if nextToken != "" {
+		pterm.Printf("Next: %s\n", nextProxyListCommand(in, nextToken))
+	}
+	return nil
+}
 
-	// Prepare table data
+func nextProxyListCommand(in ProxyListInput, token string) string {
+	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'" }
+	next := "kernel proxies list --page-token " + quote(token)
+	if in.Limit > 0 {
+		next += fmt.Sprintf(" --limit %d", in.Limit)
+	}
+	for _, flag := range []struct{ name, value string }{
+		{"--name", in.Name},
+		{"--query", in.Query},
+		{"--ip-address", in.IPAddress},
+		{"--project", in.Project},
+	} {
+		if flag.value != "" {
+			next += " " + flag.name + " " + quote(flag.value)
+		}
+	}
+	return next
+}
+
+func printProxyListTable(items []kernel.ProxyListResponse) {
 	tableData := pterm.TableData{
 		{"ID", "Name", "Type", "IP Address", "Protocol", "Bypass Hosts", "Config", "Status", "Last Checked"},
 	}
@@ -102,7 +142,6 @@ func (p ProxyCmd) List(ctx context.Context, in ProxyListInput) error {
 	}
 
 	table.PrintTableNoPad(tableData, true)
-	return nil
 }
 
 func formatProxyConfig(proxy *kernel.ProxyListResponse) string {
@@ -171,7 +210,11 @@ func runProxiesList(cmd *cobra.Command, args []string) error {
 	ipAddress, _ := cmd.Flags().GetString("ip-address")
 	limit, _ := cmd.Flags().GetInt("limit")
 	offset, _ := cmd.Flags().GetInt("offset")
-	svc := client.Proxies
-	p := ProxyCmd{proxies: sdkProxyService{&svc}}
-	return p.List(cmd.Context(), ProxyListInput{Name: name, Query: query, IPAddress: ipAddress, Limit: limit, Offset: offset, Output: output})
+	pageToken, _ := cmd.Flags().GetString("page-token")
+	project, _ := cmd.Flags().GetString("project")
+	p := ProxyCmd{proxies: &client.Proxies}
+	return p.List(cmd.Context(), ProxyListInput{
+		Name: name, Query: query, IPAddress: ipAddress, Limit: limit, Offset: offset,
+		PageToken: pageToken, Project: project, Output: output,
+	})
 }

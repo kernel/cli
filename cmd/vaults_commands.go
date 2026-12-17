@@ -223,7 +223,12 @@ each vault has its own key; it is created on first request and may be cached.`,
 	addVaultJSONOutputFlag(itemEvents)
 	invoke := &cobra.Command{Use: "invoke <vault> <key> <operation>", Short: "invoke an operation advertised by an item", Args: cobra.ExactArgs(3), PreRunE: vaultPreRun,
 		Long: `retrieve the item and invoke only an operation listed in available_operations.
-collect returns a time-scoped url for the full credential form without clearing values.
+collect returns the full credential form for ready or pending_collection items without
+clearing values or changing readiness or version. it reuses a live KERNEL-hosted link
+or renews an expired one. the form supports totp with authenticator code confirmation
+and omits passkeys. to check for edits to a ready item, compare versions with
+'kernel vaults items get' without --wait; a version change can also come from
+'kernel vaults credentials update'.
 authorize uses the existing purchase spec. invoke it only after explicit user approval
 and when the item advertises it. it does not take card-form fields or selectors.
 for a KERNEL card/payment_request or VGS card, --browser-id (without --page-url) is required on initial

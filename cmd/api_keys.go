@@ -43,19 +43,20 @@ type APIKeysCreateInput struct {
 }
 
 type APIKeysListInput struct {
-	Limit            int
-	Offset           int
-	Name             string
-	Query            string
-	Status           string
-	CreatedBy        string
-	ProjectID        string
-	ServiceAccountID string
-	PrincipalType    string
-	IncludeDeleted   bool
-	SortBy           string
-	SortDirection    string
-	Output           string
+	Limit              int
+	Offset             int
+	Name               string
+	Query              string
+	Status             string
+	CreatedBy          string
+	ProjectID          string
+	ServiceAccountID   string
+	PrincipalType      string
+	SourceIPRestricted BoolFlag
+	IncludeDeleted     bool
+	SortBy             string
+	SortDirection      string
+	Output             string
 }
 
 type APIKeysGetInput struct {
@@ -78,6 +79,7 @@ type APIKeysUpdateInput struct {
 	NameProvided   bool
 	Policy         string
 	PolicyProvided bool
+	SourceNetworks []string // nil leaves the restriction unchanged; an empty slice clears it.
 	Output         string
 }
 
@@ -267,6 +269,9 @@ func (c APIKeysCmd) List(ctx context.Context, in APIKeysListInput) error {
 			return fmt.Errorf("invalid --principal-type value: %s (must be 'user' or 'service_account')", in.PrincipalType)
 		}
 	}
+	if in.SourceIPRestricted.Set {
+		params.SourceIPRestricted = kernel.Bool(in.SourceIPRestricted.Value)
+	}
 	// Prefer the newer --status filter; fall back to the deprecated
 	// --include-deleted so existing scripts keep working.
 	if in.Status != "" {
@@ -387,7 +392,7 @@ func (c APIKeysCmd) Update(ctx context.Context, in APIKeysUpdateInput) error {
 
 	nameProvided := in.NameProvided || in.Name != ""
 	policyProvided := in.PolicyProvided || strings.TrimSpace(in.Policy) != ""
-	params := kernel.APIKeyUpdateParams{}
+	params := kernel.APIKeyUpdateParams{SourceNetworks: in.SourceNetworks}
 	if nameProvided {
 		if strings.TrimSpace(in.Name) == "" {
 			return fmt.Errorf("--name must not be empty")
@@ -401,8 +406,8 @@ func (c APIKeysCmd) Update(ctx context.Context, in APIKeysUpdateInput) error {
 		}
 		params.Policy = policy
 	}
-	if !nameProvided && !policyProvided {
-		return fmt.Errorf("specify at least one of --name or --policy")
+	if !nameProvided && !policyProvided && in.SourceNetworks == nil {
+		return fmt.Errorf("specify at least one of --name, --policy, or --source-networks")
 	}
 
 	key, err := c.apiKeys.Update(ctx, in.ID, params)
@@ -510,7 +515,7 @@ func renderCreatedAPIKey(key *kernel.CreatedAPIKey) {
 		{"Masked Key", key.MaskedKey},
 		{"Expires At", formatAPIKeyExpiresAt(key.APIKey)},
 	}
-	rows = appendAPIKeyPolicyRows(rows, key.APIKey)
+	rows = appendAPIKeyAccessRows(rows, key.APIKey)
 	PrintTableNoPad(rows, true)
 }
 
@@ -528,11 +533,14 @@ func renderAPIKeyDetails(key *kernel.APIKey) {
 		{"Last Used At", formatAPIKeyLastUsedAt(*key)},
 		{"Created At", util.FormatLocal(key.CreatedAt)},
 	}
-	rows = appendAPIKeyPolicyRows(rows, *key)
+	rows = appendAPIKeyAccessRows(rows, *key)
 	PrintTableNoPad(rows, true)
 }
 
-func appendAPIKeyPolicyRows(rows pterm.TableData, key kernel.APIKey) pterm.TableData {
+func appendAPIKeyAccessRows(rows pterm.TableData, key kernel.APIKey) pterm.TableData {
+	if len(key.SourceNetworks) > 0 {
+		rows = append(rows, []string{"Source Networks", strings.Join(key.SourceNetworks, ", ")})
+	}
 	for i, statement := range key.Policy.Statements {
 		value := statement.Action + " " + statement.Resource
 		if statement.JSON.Condition.Valid() {
@@ -641,19 +649,20 @@ func runAPIKeysList(cmd *cobra.Command, args []string) error {
 	sortDirection, _ := cmd.Flags().GetString("sort-direction")
 	output, _ := cmd.Flags().GetString("output")
 	return c.List(cmd.Context(), APIKeysListInput{
-		Limit:            limit,
-		Offset:           offset,
-		Name:             name,
-		Query:            query,
-		Status:           status,
-		CreatedBy:        createdBy,
-		ProjectID:        projectID,
-		ServiceAccountID: serviceAccountID,
-		PrincipalType:    principalType,
-		IncludeDeleted:   includeDeleted,
-		SortBy:           sortBy,
-		SortDirection:    sortDirection,
-		Output:           output,
+		Limit:              limit,
+		Offset:             offset,
+		Name:               name,
+		Query:              query,
+		Status:             status,
+		CreatedBy:          createdBy,
+		ProjectID:          projectID,
+		ServiceAccountID:   serviceAccountID,
+		PrincipalType:      principalType,
+		SourceIPRestricted: readBoolFlag(cmd.Flags(), "source-ip-restricted"),
+		IncludeDeleted:     includeDeleted,
+		SortBy:             sortBy,
+		SortDirection:      sortDirection,
+		Output:             output,
 	})
 }
 
@@ -684,12 +693,17 @@ func runAPIKeysUpdate(cmd *cobra.Command, args []string) error {
 	name, _ := cmd.Flags().GetString("name")
 	policy, _ := cmd.Flags().GetString("policy")
 	output, _ := cmd.Flags().GetString("output")
+	var sourceNetworks []string
+	if cmd.Flags().Changed("source-networks") {
+		sourceNetworks, _ = cmd.Flags().GetStringSlice("source-networks")
+	}
 	return c.Update(cmd.Context(), APIKeysUpdateInput{
 		ID:             args[0],
 		Name:           name,
 		NameProvided:   cmd.Flags().Changed("name"),
 		Policy:         policy,
 		PolicyProvided: cmd.Flags().Changed("policy"),
+		SourceNetworks: sourceNetworks,
 		Output:         output,
 	})
 }
@@ -730,6 +744,11 @@ A policy restricts the key to its listed actions and resources. Each statement m
 include a source_ip condition whose values are CIDR networks. Requests from outside
 those networks are rejected even if the key secret is valid.
 
+If your organization restricts new personal keys to their source IP, the key
+can only be used from the address you create it from, with or without a policy.
+Use 'kernel api-keys update --source-networks' to replace or remove this separate
+restriction.
+
 ` + apiKeyPolicyActionsHelp,
 	Args: cobra.NoArgs,
 	RunE: runAPIKeysCreate,
@@ -738,8 +757,15 @@ those networks are rejected even if the key secret is valid.
 var apiKeysListCmd = &cobra.Command{
 	Use:   "list",
 	Short: "List API keys",
-	Long: "List API keys. By default only non-deleted, non-expired keys are returned; use --status expired, deleted, or all for other lifecycle states. " +
-		"Last-used timestamps are accurate to within about 20 minutes; '-' means no use has been recorded since tracking began.",
+	Long: `List API keys. By default only non-deleted, non-expired keys are returned;
+use --status expired, deleted, or all for other lifecycle states.
+
+Use --source-ip-restricted to show only keys with a network restriction or a
+policy that limits every statement by source IP. Use --source-ip-restricted=false
+for keys usable from any network, or omit the flag to include both.
+
+Last-used timestamps are accurate to within about 20 minutes; '-' means no use
+has been recorded since tracking began.`,
 	Args: cobra.NoArgs,
 	RunE: runAPIKeysList,
 }
@@ -754,7 +780,7 @@ var apiKeysGetCmd = &cobra.Command{
 
 var apiKeysUpdateCmd = &cobra.Command{
 	Use:   "update <id>",
-	Short: "Update an API key's name or replace its policy",
+	Short: "Update an API key's name, policy, or source networks",
 	Long: `Update an API key without rotating its credential.
 
 --name renames the key. A present --policy fully replaces its current permissions,
@@ -762,6 +788,11 @@ including source_ip conditions, and applies to new requests within the authoriza
 cache. Requests outside allowed CIDR networks are rejected and recorded in the audit
 log with the client address. Renaming requires api_keys:write; replacing
 permissions requires api_keys:set_policy.
+
+--source-networks replaces the CIDR networks the key can be used from, separately
+from any policy. Omit the flag to leave the restriction unchanged. Pass
+--source-networks="" to remove it without changing the policy. Changing or removing
+these networks requires api_keys:set_policy.
 
 ` + apiKeyPolicyActionsHelp,
 	Args: cobra.ExactArgs(1),
@@ -805,6 +836,7 @@ func init() {
 	apiKeysListCmd.Flags().String("project-id", "", "Return only keys scoped to this project ID; use 'org' for keys not scoped to a project")
 	apiKeysListCmd.Flags().String("service-account-id", "", "Return only keys that belong to this service account")
 	apiKeysListCmd.Flags().String("principal-type", "", "Return only keys acting as this principal type: user or service_account")
+	apiKeysListCmd.Flags().Bool("source-ip-restricted", false, "Filter by source IP restriction: true for restricted keys, false for keys usable from any network; omit for both")
 	apiKeysListCmd.Flags().Bool("include-deleted", false, "Deprecated: use --status all instead. Include soft-deleted API keys in the results")
 	apiKeysListCmd.Flags().String("sort-by", "", "Sort by: created_at, name, expires_at, or last_used_at. Keys without an expiry sort last for expires_at; keys without recorded use sort last for last_used_at, in either direction")
 	apiKeysListCmd.Flags().String("sort-direction", "", "Sort direction: asc or desc")
@@ -815,7 +847,8 @@ func init() {
 	addJSONOutputFlag(apiKeysUpdateCmd)
 	apiKeysUpdateCmd.Flags().String("name", "", "New API key name; omit to leave unchanged")
 	apiKeysUpdateCmd.Flags().String("policy", "", "Replacement JSON policy; actions allow whole-component wildcards, and statements may include source_ip CIDR conditions")
-	apiKeysUpdateCmd.MarkFlagsOneRequired("name", "policy")
+	apiKeysUpdateCmd.Flags().StringSlice("source-networks", nil, `Replace the allowed source CIDR networks (repeat or comma-separated); pass --source-networks="" to remove the restriction`)
+	apiKeysUpdateCmd.MarkFlagsOneRequired("name", "policy", "source-networks")
 
 	addJSONOutputFlag(apiKeysRotateCmd)
 	apiKeysRotateCmd.Flags().Int64("days-to-expire", 0, "Lifetime in days for the new key (1-3650); omit to reuse the rotated key's lifetime")

@@ -113,9 +113,14 @@ func (c AuditLogsCmd) Search(ctx context.Context, in AuditLogsSearchInput) error
 		return nil
 	}
 
-	table := pterm.TableData{{"Timestamp", "Method", "Status", "Path", "User", "User ID", "Duration (ms)", "Client IP"}}
+	header := []string{"Timestamp", "Method", "Status", "Path", "User", "User ID", "Duration (ms)", "Client IP"}
+	showChanges := slices.ContainsFunc(entries, func(entry kernel.AuditLogEntry) bool { return entry.Change.Action != "" })
+	if showChanges {
+		header = append(header, "Change")
+	}
+	table := pterm.TableData{header}
 	for _, entry := range entries {
-		table = append(table, []string{
+		row := []string{
 			util.FormatLocal(entry.Timestamp),
 			entry.Method,
 			strconv.FormatInt(entry.Status, 10),
@@ -124,7 +129,15 @@ func (c AuditLogsCmd) Search(ctx context.Context, in AuditLogsSearchInput) error
 			entry.UserID,
 			strconv.FormatInt(entry.DurationMs, 10),
 			entry.ClientIP,
-		})
+		}
+		if showChanges {
+			change := "-"
+			if entry.Change.Action != "" {
+				change = fmt.Sprintf("%s %s %s", entry.Change.Action, entry.Change.ResourceType, entry.Change.ResourceID)
+			}
+			row = append(row, change)
+		}
+		table = append(table, row)
 	}
 	PrintTableNoPad(table, true)
 
@@ -216,9 +229,20 @@ var auditLogsCmd = &cobra.Command{
 var auditLogsSearchCmd = &cobra.Command{
 	Use:   "search",
 	Short: "Search audit logs within a time window",
-	Long:  "Search audit logs within a bounded time window.\n\nGET requests are excluded by default; pass --include-get to include them, or --method GET to see only them.\n\nThe API limits searches to a 30-day window and returns up to 100 records per page. Not recommended for bulk export.",
-	Args:  cobra.NoArgs,
-	RunE:  runAuditLogsSearch,
+	Long: `Search audit logs within a bounded time window.
+
+GET requests are excluded by default; pass --include-get to include them, or
+--method GET to see only them.
+
+Resource changes appear on the request that made the change. Changes by Kernel
+support appear as separate records without request details; use
+--auth-strategy kernel_staff to find them. Use --output json to see the old and
+new values of changed fields. Creates have no old values; deletes have no new values.
+
+The API limits searches to a 30-day window and returns up to 100 records per page.
+Not recommended for bulk export.`,
+	Args: cobra.NoArgs,
+	RunE: runAuditLogsSearch,
 }
 
 func init() {
@@ -230,7 +254,7 @@ func init() {
 	auditLogsSearchCmd.Flags().StringSlice("exclude-method", nil, auditLogExcludeMethodHelp)
 	auditLogsSearchCmd.Flags().Bool("include-get", false, "Include GET requests, which are excluded by default")
 	auditLogsSearchCmd.Flags().String("service", "", "Filter by service")
-	auditLogsSearchCmd.Flags().String("auth-strategy", "", "Filter by authentication strategy")
+	auditLogsSearchCmd.Flags().String("auth-strategy", "", "Filter by authentication strategy; use kernel_staff for changes made by Kernel support")
 	auditLogsSearchCmd.Flags().StringArray("user-id", nil, "Filter by user ID (repeatable)")
 	auditLogsSearchCmd.Flags().Int("limit", 100, "Maximum number of results to return")
 

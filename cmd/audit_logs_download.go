@@ -329,6 +329,7 @@ var auditLogsDownloadCmd = &cobra.Command{
 		"Output is gzip-compressed by default; pass --format jsonl for uncompressed JSONL.\n\n" +
 		"The API allows at most 30 days per download.\n\n" +
 		"GET requests are excluded by default; pass --include-get to include them.\n\n" +
+		"For recorded changes, the export includes the affected resource and changed values. Changes by Kernel support are separate records without request details.\n\n" +
 		"The output file is published only after every chunk is downloaded.",
 	Example: "download --start 2026-06-01 --end 2026-07-01 --to audit-june.jsonl.gz",
 	Args:    cobra.NoArgs,
@@ -343,7 +344,7 @@ func init() {
 	auditLogsDownloadCmd.Flags().StringSlice("exclude-method", nil, auditLogExcludeMethodHelp)
 	auditLogsDownloadCmd.Flags().Bool("include-get", false, "Include GET requests, which are excluded by default")
 	auditLogsDownloadCmd.Flags().String("service", "", "Filter by service")
-	auditLogsDownloadCmd.Flags().String("auth-strategy", "", "Filter by authentication strategy")
+	auditLogsDownloadCmd.Flags().String("auth-strategy", "", "Filter by authentication strategy; use kernel_staff for changes made by Kernel support")
 	auditLogsDownloadCmd.Flags().StringArray("user-id", nil, "Filter by user ID (repeatable)")
 	auditLogsDownloadCmd.Flags().Int64("chunk-size", auditLogsMaxChunkSize, "Maximum records per chunk (1–50000); does not limit the total download")
 	auditLogsDownloadCmd.Flags().String("format", "jsonl.gz", "Export format: jsonl.gz or jsonl")
