@@ -19,6 +19,7 @@ import (
 
 	"github.com/kernel/cli/pkg/interactive"
 	"github.com/kernel/cli/pkg/table"
+	"github.com/kernel/cli/pkg/termctl"
 	"github.com/kernel/cli/pkg/util"
 	"github.com/kernel/kernel-go-sdk"
 	"github.com/kernel/kernel-go-sdk/option"
@@ -637,6 +638,10 @@ type BrowsersCreateInput struct {
 	Name                 string
 	Tags                 map[string]string
 	Output               string
+	// OnCreated runs after browser creation (e.g. --split). Returning abort=true
+	// triggers rollback deletion of the newly created session; returning abort=false
+	// with a non-nil error treats the error as a non-fatal warning (pane already live).
+	OnCreated func(sessionID string) (abort bool, err error)
 }
 
 type BrowsersDeleteInput struct {
@@ -1137,6 +1142,21 @@ func (b BrowsersCmd) Create(ctx context.Context, in BrowsersCreateInput) error {
 	browser, err := b.browsers.New(ctx, params)
 	if err != nil {
 		return util.CleanedUpSdkError{Err: err}
+	}
+
+	if in.OnCreated != nil {
+		if abort, serr := in.OnCreated(browser.SessionID); serr != nil {
+			if abort {
+				cleanCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				delErr := b.browsers.DeleteByID(cleanCtx, browser.SessionID)
+				cancel()
+				if delErr != nil && !util.IsNotFound(delErr) {
+					return fmt.Errorf("%w (also failed to delete browser %s: %v; clean up with `kernel browsers delete %s`)", serr, browser.SessionID, delErr, browser.SessionID)
+				}
+				return fmt.Errorf("%w (deleted browser %s)", serr, browser.SessionID)
+			}
+			fmt.Fprintf(os.Stderr, "warning: %v (browser session %s is running)\n", serr, browser.SessionID)
+		}
 	}
 
 	if in.Output == "json" {
@@ -3776,6 +3796,7 @@ func init() {
 	browsersCmd.AddCommand(browsersGetCmd)
 	browsersCmd.AddCommand(browsersSaveProfileCmd)
 	browsersCmd.AddCommand(browsersUpdateCmd)
+	browsersCmd.AddCommand(newBrowsersAttachCommand())
 
 	// ssh
 	browsersCmd.AddCommand(sshCmd)
@@ -4111,6 +4132,7 @@ unrestricted code execution inside the browser VM and is not sandboxed.`,
 	browsersCreateCmd.Flags().String("chrome-policy", "", "Custom Chrome enterprise policy as a JSON object")
 	browsersCreateCmd.Flags().String("chrome-policy-file", "", "Read Chrome enterprise policy (JSON object) from a file (use '-' for stdin)")
 	browsersCreateCmd.MarkFlagsMutuallyExclusive("chrome-policy", "chrome-policy-file")
+	addSplitFlags(browsersCreateCmd)
 
 	// curl
 	curlCmd := &cobra.Command{
@@ -4218,6 +4240,8 @@ func poolLeaseAllowedFlags() map[string]bool {
 		"save-changes":          true,
 		"output":                true,
 		"yes":                   true,
+		"split":                 true,
+		"split-ratio":           true,
 		// Global persistent flags that don't configure browsers
 		"no-color":  true,
 		"log-level": true,
@@ -4225,6 +4249,19 @@ func poolLeaseAllowedFlags() map[string]bool {
 }
 
 func runBrowsersCreate(cmd *cobra.Command, args []string) error {
+	splitDir, splitRatio, splitRequested, err := splitRequest(cmd)
+	if err != nil {
+		return err
+	}
+	var splitTerm termctl.Terminal
+	var splitPane *termctl.Pane
+	if splitRequested {
+		splitTerm, splitPane, err = preflightSplit(cmd.Context(), splitRatio)
+		if err != nil {
+			return err
+		}
+	}
+
 	client := getKernelClient(cmd)
 
 	// Get flag values
@@ -4376,6 +4413,22 @@ func runBrowsersCreate(cmd *cobra.Command, args []string) error {
 			pterm.Error.Println("Acquire request timed out (no browser available). Retry to continue waiting.")
 			return nil
 		}
+		if splitRequested {
+			label := kernelPaneLabel(resp.SessionID, "", "")
+			_, newPaneID, serr := openTerminalSplit(cmd.Context(), splitTerm, *splitPane, splitDir, splitRatio, label, buildSplitAttachArgv(cmd, resp.SessionID))
+			if serr != nil {
+				if newPaneID == "" {
+					cleanCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+					relErr := (&poolSvc).Release(cleanCtx, pool, kernel.BrowserPoolReleaseParams{SessionID: resp.SessionID})
+					cancel()
+					if relErr != nil {
+						return fmt.Errorf("%w (also failed to release pooled browser %s back to %s: %v)", serr, resp.SessionID, pool, relErr)
+					}
+					return fmt.Errorf("%w (released pooled browser %s back to %s)", serr, resp.SessionID, pool)
+				}
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: split pane %s opened, but sizing failed: %v (browser session %s is running)\n", newPaneID, serr, resp.SessionID)
+			}
+		}
 		if output == "json" {
 			return util.PrintPrettyJSON(resp)
 		}
@@ -4451,7 +4504,29 @@ func runBrowsersCreate(cmd *cobra.Command, args []string) error {
 
 	svc := client.Browsers
 	b := BrowsersCmd{browsers: &svc}
+	if !splitRequested {
+		return b.Create(cmd.Context(), in)
+	}
+	in.OnCreated = func(sessionID string) (bool, error) {
+		label := kernelPaneLabel(sessionID, in.Name, in.StartURL)
+		_, newPaneID, serr := openTerminalSplit(cmd.Context(), splitTerm, *splitPane, splitDir, splitRatio, label, buildSplitAttachArgv(cmd, sessionID))
+		if serr != nil {
+			return newPaneID == "", serr
+		}
+		return false, nil
+	}
 	return b.Create(cmd.Context(), in)
+}
+
+func buildSplitAttachArgv(cmd *cobra.Command, sessionID string) []string {
+	exe, _ := os.Executable()
+	if exe == "" {
+		exe = os.Args[0]
+	}
+	proj, _ := cmd.Flags().GetString("project")
+	return buildAttachResumeArgv(exe, sessionID, browsersAttachInput{
+		Project: resolveProjectSelection(proj),
+	})
 }
 
 func runBrowsersDelete(cmd *cobra.Command, args []string) error {
