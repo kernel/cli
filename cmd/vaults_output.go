@@ -302,14 +302,21 @@ func printVault(v *kernel.Vault, output string) error {
 }
 
 // The encryption key is public, so JSON output passes the API response through unchanged.
-func printVaultEncryptionKey(k *kernel.VaultEncryptionKey, output string) error {
+func printVaultEncryptionKey(k *kernel.VaultEncryptionKeyUnion, output string) error {
 	if output == "json" {
 		return printVaultJSON(json.RawMessage(k.RawJSON()))
 	}
-	PrintTableNoPad(pterm.TableData{
-		{"property", "value"}, {"key id (kid)", k.Kid}, {"algorithm (alg)", string(k.Alg)}, {"encryption (enc)", string(k.Enc)},
-		{"jwk kty", k.Jwk.Kty}, {"jwk crv", k.Jwk.Crv}, {"jwk x", k.Jwk.X}, {"jwk y", k.Jwk.Y},
-	}, true)
+	rows := pterm.TableData{
+		{"property", "value"}, {"key id (kid)", k.Kid}, {"algorithm (alg)", k.Alg}, {"encryption (enc)", k.Enc},
+		{"jwk kty", k.Jwk.Kty},
+	}
+	switch k.Jwk.Kty {
+	case "EC":
+		rows = append(rows, []string{"jwk crv", k.Jwk.Crv}, []string{"jwk x", k.Jwk.X}, []string{"jwk y", k.Jwk.Y})
+	case "RSA":
+		rows = append(rows, []string{"jwk n", k.Jwk.N}, []string{"jwk e", k.Jwk.E})
+	}
+	PrintTableNoPad(rows, true)
 	return nil
 }
 

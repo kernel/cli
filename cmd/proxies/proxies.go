@@ -22,8 +22,8 @@ var proxiesListCmd = &cobra.Command{
 	Long: `List a page of proxy configurations in the selected project.
 
 When there is another page, table output shows a Next command with the page
-token. Use that command to continue with the same filters. Prefer page tokens
-to --offset when paging through results.`,
+token. Use that command to continue with the same filters. --offset is deprecated
+and is ignored when --page-token is set.`,
 	RunE: runProxiesList,
 }
 
@@ -126,7 +126,7 @@ func init() {
 	proxiesListCmd.Flags().String("query", "", "Search proxies by name, host, or IP address (IDs match by exact value)")
 	proxiesListCmd.Flags().String("ip-address", "", "Filter ISP proxies by an exact primary exit IPv4 address")
 	proxiesListCmd.Flags().Int("limit", 0, "Maximum number of proxies to return (default 20, max 1000)")
-	proxiesListCmd.Flags().Int("offset", 0, "Number of proxies to skip; ignored when --page-token is set")
+	proxiesListCmd.Flags().Int("offset", 0, "Deprecated: use --page-token instead. Number of proxies to skip (default 0); ignored when --page-token is set")
 	proxiesListCmd.Flags().String("page-token", "", "Continue listing with the token from the previous page's Next command")
 	addJSONOutputFlag(proxiesGetCmd)
 	addJSONOutputFlag(proxiesCreateCmd)

@@ -181,8 +181,13 @@ state, and browser fills always use name; passkey operations use the same name. 
 types are text, email, password, totp, and passkey; definitions also accept required,
 sensitive, and value. text, email, password, and totp have form inputs. both
 KERNEL-hosted and customer-hosted collection forms omit passkeys.
-custom collection web apps that encrypt in the browser may send encrypted_value (a
-compact jwe to the key from vaults get-encryption-key) instead of value; never both.
+if your own collection web app encrypts values in the browser, forward each compact
+JWE unchanged as encrypted_value in --spec-file instead of value; never use both.
+get the public key with 'kernel vaults get-encryption-key <vault> --alg RSA-OAEP-256'.
+use the returned kid, alg, and enc in the protected header. encrypted_value accepts
+1–24,576 characters and does not support compression. if the key does not match the
+vault, get the vault's key again and re-encrypt. malformed or undecryptable values are
+rejected. if you already have the plaintext, use value instead.
 for totp in --spec-file, value is a nonempty, canonical RFC 4648 Base32 seed
 (case-insensitive, optional trailing padding), not a setup link or a current code.
 the collection form accepts a seed of 16–103 Base32 characters as a setup key
@@ -271,10 +276,11 @@ update applies to KERNEL-hosted credentials only. pass --spec-file or change the
 with --domain. to clear the domain, pass --domain "" or set domain to an empty string in
 --spec-file. omit the domain from both inputs to leave it unchanged.
 update spec fields are an object keyed by field name, not the ordered array used on create.
-update preserves omitted fields, replaces nonempty string values (up to 16 KiB in UTF-8,
-using value or encrypted_value from a browser-encrypting collection app), and clears
-supported values with null or an empty string. clearing a required text, email, password,
-or totp field reopens collection; clearing an optional field does not prevent readiness.
+update preserves omitted fields and replaces nonempty string values (up to 16 KiB in
+UTF-8). it clears supported values with null or an empty string. the same value rules
+apply after decrypting encrypted_value: an encrypted empty string clears the field.
+clearing a required text, email, password, or totp field reopens collection; clearing
+an optional field does not prevent readiness.
 clearing a required passkey is rejected because the form cannot collect it.
 use add_fields to append definitions and set their values in fields in the same update.
 a new required passkey needs a value; a new required totp without one leaves the item
@@ -307,7 +313,7 @@ JSON`
 		if !update {
 			specFileUsage = "credential spec json file (supports pre-approved 1Password access_request_id/resolved; use '-' for stdin; maximum 128 KiB)"
 		}
-		cmd.Flags().String("spec-file", "", specFileUsage+"; supply TOTP values as Base32 seeds, not current codes or setup links")
+		cmd.Flags().String("spec-file", "", specFileUsage+"; use encrypted_value only for values your own web app encrypts in the browser; supply TOTP values as Base32 seeds, not current codes or setup links")
 		cmd.Flags().String("domain", "", domainUsage)
 		if update {
 			cmd.MarkFlagsOneRequired("spec-file", "domain")

@@ -90,6 +90,7 @@ func TestVaultRequiredAndInvalidFlags(t *testing.T) {
 		{"vaults create --name=..", "--name"},
 		{"vaults get", "accepts 1 arg"},
 		{"vaults get bad%2Fname", "vault id or name"},
+		{"vaults get-encryption-key checkout --alg ES256", "invalid --alg"},
 		{"vaults items get checkout bad/key", "item key"},
 		{"vaults list --limit 0", "--limit"},
 		{"vaults list --limit 101", "--limit"},
@@ -204,6 +205,47 @@ func TestVaultCreateScopeAndImmutableName(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, human, "name (immutable)")
 	assert.Contains(t, human, "checkout")
+}
+
+func TestVaultEncryptionKeyAlgorithmsAndOutput(t *testing.T) {
+	const ec = `{"kid":"ec-key","alg":"ECDH-ES","enc":"A256GCM","jwk":{"kty":"EC","crv":"P-256","x":"ec_x","y":"ec_y"}}`
+	const rsa = `{"kid":"rsa-key","alg":"RSA-OAEP-256","enc":"A256GCM","jwk":{"kty":"RSA","n":"rsa_modulus","e":"AQAB"}}`
+	for _, tt := range []struct {
+		name, alg, response string
+		present, absent     []string
+	}{
+		{"omitted", "", ec, []string{"jwk crv", "jwk x", "jwk y", "P-256"}, []string{"jwk n", "jwk e"}},
+		{"ec", "ECDH-ES", ec, []string{"jwk crv", "jwk x", "jwk y", "ec_x", "ec_y"}, []string{"jwk n", "jwk e"}},
+		{"rsa", "RSA-OAEP-256", rsa, []string{"jwk n", "jwk e", "rsa_modulus", "AQAB"}, []string{"jwk crv", "jwk x", "jwk y"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			client := vaultTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, http.MethodGet, r.Method)
+				assert.Equal(t, "/vaults/checkout/encryption_key", r.URL.Path)
+				assert.Equal(t, tt.alg != "", r.URL.Query().Has("alg"))
+				assert.Equal(t, tt.alg, r.URL.Query().Get("alg"))
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, tt.response)
+			})
+			args := []string{"vaults", "get-encryption-key", "checkout"}
+			if tt.alg != "" {
+				args = append(args, "--alg", tt.alg)
+			}
+			_, human, err := executeVaultCommand(t, client, args...)
+			require.NoError(t, err)
+			assert.Contains(t, human, "A256GCM")
+			for _, value := range tt.present {
+				assert.Contains(t, human, value)
+			}
+			for _, value := range tt.absent {
+				assert.NotContains(t, human, value)
+			}
+			out, human, err := executeVaultCommand(t, client, append(args, "-o", "json")...)
+			require.NoError(t, err)
+			assert.Empty(t, human)
+			assert.JSONEq(t, tt.response, out)
+		})
+	}
 }
 
 func TestVaultListPaginationAndEmptyJSON(t *testing.T) {

@@ -27,6 +27,7 @@ import (
 	"github.com/kernel/kernel-go-sdk/packages/ssestream"
 	"github.com/kernel/kernel-go-sdk/shared"
 	"github.com/pterm/pterm"
+	"github.com/samber/lo"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
@@ -35,7 +36,7 @@ import (
 // See https://github.com/kernel/kernel-go-sdk/blob/main/browser.go
 type BrowsersService interface {
 	Get(ctx context.Context, idOrName string, query kernel.BrowserGetParams, opts ...option.RequestOption) (res *kernel.BrowserGetResponse, err error)
-	List(ctx context.Context, query kernel.BrowserListParams, opts ...option.RequestOption) (res *pagination.OffsetPagination[kernel.BrowserListResponse], err error)
+	List(ctx context.Context, query kernel.BrowserListParams, opts ...option.RequestOption) (res *pagination.PageTokenPagination[kernel.BrowserListResponse], err error)
 	New(ctx context.Context, body kernel.BrowserNewParams, opts ...option.RequestOption) (res *kernel.BrowserNewResponse, err error)
 	Update(ctx context.Context, idOrName string, body kernel.BrowserUpdateParams, opts ...option.RequestOption) (res *kernel.BrowserUpdateResponse, err error)
 	DeleteByID(ctx context.Context, idOrName string, opts ...option.RequestOption) (err error)
@@ -735,9 +736,11 @@ type BrowsersListInput struct {
 	Status         string
 	Limit          int
 	Offset         int
+	PageToken      string
 	Query          string
 	Region         string
 	Tags           map[string]string
+	Project        string
 }
 
 func (b BrowsersCmd) List(ctx context.Context, in BrowsersListInput) error {
@@ -764,7 +767,9 @@ func (b BrowsersCmd) List(ctx context.Context, in BrowsersListInput) error {
 	if in.Limit > 0 {
 		params.Limit = kernel.Opt(int64(in.Limit))
 	}
-	if in.Offset > 0 {
+	if in.PageToken != "" {
+		params.PageToken = kernel.Opt(in.PageToken)
+	} else if in.Offset > 0 {
 		params.Offset = kernel.Opt(int64(in.Offset))
 	}
 	if in.Query != "" {
@@ -781,7 +786,8 @@ func (b BrowsersCmd) List(ctx context.Context, in BrowsersListInput) error {
 		params.Tags = in.Tags
 	}
 
-	page, err := b.browsers.List(ctx, params)
+	var response *http.Response
+	page, err := b.browsers.List(ctx, params, option.WithResponseInto(&response))
 	if err != nil {
 		return util.CleanedUpSdkError{Err: err}
 	}
@@ -795,11 +801,55 @@ func (b BrowsersCmd) List(ctx context.Context, in BrowsersListInput) error {
 		return util.PrintPrettyJSONSlice(browsers)
 	}
 
-	if len(browsers) == 0 {
-		pterm.Info.Println("No running browsers found")
-		return nil
+	var nextToken string
+	if response != nil {
+		nextToken = response.Header.Get("X-Next-Page-Token")
 	}
+	if len(browsers) > 0 {
+		printBrowserListTable(browsers, in.IncludeDeleted || in.Status == "deleted" || in.Status == "all")
+	} else if nextToken != "" {
+		pterm.Info.Println("No browser sessions on this page")
+	} else {
+		pterm.Info.Println("No running browsers found")
+	}
+	pterm.Printf("Items this page: %d Has more: %s\n", len(browsers), lo.Ternary(nextToken != "", "yes", "no"))
+	if nextToken != "" {
+		pterm.Printf("Next: %s\n", nextBrowserListCommand(in, nextToken))
+	}
+	return nil
+}
 
+func nextBrowserListCommand(in BrowsersListInput, token string) string {
+	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'" }
+	next := "kernel browsers list --page-token " + quote(token)
+	if in.Limit > 0 {
+		next += fmt.Sprintf(" --limit %d", in.Limit)
+	}
+	if in.IncludeDeleted {
+		next += " --include-deleted"
+	}
+	for _, flag := range []struct{ name, value string }{
+		{"--status", in.Status},
+		{"--query", in.Query},
+		{"--region", in.Region},
+		{"--project", in.Project},
+	} {
+		if flag.value != "" {
+			next += " " + flag.name + " " + quote(flag.value)
+		}
+	}
+	tags := make([]string, 0, len(in.Tags))
+	for key, value := range in.Tags {
+		tags = append(tags, key+"="+value)
+	}
+	sort.Strings(tags)
+	for _, tag := range tags {
+		next += " --tag " + quote(tag)
+	}
+	return next
+}
+
+func printBrowserListTable(browsers []kernel.BrowserListResponse, showDeletedAt bool) {
 	// Prepare table data. leased_at is only present for leased pooled sessions,
 	// so keep the column out of the table when no returned browser has a lease.
 	showLeasedAt := false
@@ -817,7 +867,6 @@ func (b BrowsersCmd) List(ctx context.Context, in BrowsersListInput) error {
 		headers = append(headers, "Replay ID")
 	}
 	headers = append(headers, "CDP WS URL", "Live View URL")
-	showDeletedAt := in.IncludeDeleted || in.Status == "deleted" || in.Status == "all"
 	if showDeletedAt {
 		headers = append(headers, "Deleted At")
 	}
@@ -876,7 +925,6 @@ func (b BrowsersCmd) List(ctx context.Context, in BrowsersListInput) error {
 	}
 
 	PrintTableNoPad(tableData, true)
-	return nil
 }
 
 func (b BrowsersCmd) Create(ctx context.Context, in BrowsersCreateInput) error {
@@ -3416,6 +3464,9 @@ var browsersListCmd = &cobra.Command{
 	Short: "List browser sessions",
 	Long: `List browser sessions. By default, only active sessions are listed.
 
+When another page is available, table output shows a Next command. Run it to
+continue with the same filters. Use --page-token instead of the deprecated --offset.
+
 With --status=deleted or --status=all, --query and --tag only match sessions
 created in the last 24 hours, including active sessions with --status=all.
 Use --status=active to search all active sessions.`,
@@ -3657,7 +3708,8 @@ func init() {
 	browsersListCmd.Flags().Bool("include-deleted", false, "DEPRECATED: Use --status instead. Include soft-deleted browser sessions in the results")
 	browsersListCmd.Flags().String("status", "", "Filter by status: 'active' (default), 'deleted', or 'all'")
 	browsersListCmd.Flags().Int("limit", 0, "Maximum number of results to return (default 20, max 100)")
-	browsersListCmd.Flags().Int("offset", 0, "Number of results to skip (for pagination)")
+	browsersListCmd.Flags().Int("offset", 0, "Deprecated: use --page-token instead. Number of sessions to skip (default 0); ignored when --page-token is set")
+	browsersListCmd.Flags().String("page-token", "", "Continue listing with the token from the previous page's Next command")
 	browsersListCmd.Flags().String("query", "", "Search by browser name, session ID, profile name or ID, proxy ID, or pool name. With --status=deleted or --status=all, searches only browsers created in the last 24 hours, including active browsers; use --status=active to search all active browsers")
 	browsersListCmd.Flags().String("region", "", "Filter by geographic region: 'us-east', 'us-west', 'eu-west', or 'ap-southeast' (omit to list sessions in all regions)")
 	browsersListCmd.Flags().StringArray("tag", nil, "Filter by tag KEY=VALUE (repeatable; every pair must match). With --status=deleted or --status=all, matches only browsers created in the last 24 hours; use --status=active to match all active browsers")
@@ -4126,8 +4178,10 @@ func runBrowsersList(cmd *cobra.Command, args []string) error {
 	status, _ := cmd.Flags().GetString("status")
 	limit, _ := cmd.Flags().GetInt("limit")
 	offset, _ := cmd.Flags().GetInt("offset")
+	pageToken, _ := cmd.Flags().GetString("page-token")
 	query, _ := cmd.Flags().GetString("query")
 	region, _ := cmd.Flags().GetString("region")
+	project, _ := cmd.Flags().GetString("project")
 	tags, _ := tagsFromFlag(cmd, "tag")
 	return b.List(cmd.Context(), BrowsersListInput{
 		Output:         out,
@@ -4135,9 +4189,11 @@ func runBrowsersList(cmd *cobra.Command, args []string) error {
 		Status:         status,
 		Limit:          limit,
 		Offset:         offset,
+		PageToken:      pageToken,
 		Query:          query,
 		Region:         region,
 		Tags:           tags,
+		Project:        resolveProjectSelection(project),
 	})
 }
 
