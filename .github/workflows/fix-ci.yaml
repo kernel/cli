@@ -197,6 +197,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      id-token: write
     env:
       REPO: ${{ github.repository }}
       PR_NUMBER: ${{ needs.generate.outputs.pr_number }}
@@ -247,10 +248,9 @@ jobs:
 
       - name: Generate publishing token
         id: publish-token
-        uses: actions/create-github-app-token@v3.3.0
+        uses: actions/create-github-app-token@v3.5.0
         with:
-          app-id: ${{ secrets.ADMIN_APP_ID }}
-          private-key: ${{ secrets.ADMIN_APP_PRIVATE_KEY }}
+          client-id: ${{ vars.ADMIN_APP_CLIENT_ID }}
           owner: kernel
           repositories: cli
           permission-contents: write
