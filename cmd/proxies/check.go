@@ -162,7 +162,6 @@ func runProxiesCheck(cmd *cobra.Command, args []string) error {
 	client := util.GetKernelClient(cmd)
 	output, _ := cmd.Flags().GetString("output")
 	url, _ := cmd.Flags().GetString("url")
-	svc := client.Proxies
-	p := ProxyCmd{proxies: &svc}
+	p := ProxyCmd{proxies: &client.Proxies}
 	return p.Check(cmd.Context(), ProxyCheckInput{ID: args[0], URL: url, Output: output})
 }

@@ -74,7 +74,6 @@ func runProxiesUpdate(cmd *cobra.Command, args []string) error {
 	output, _ := cmd.Flags().GetString("output")
 	name, _ := cmd.Flags().GetString("name")
 	ipAddress, _ := cmd.Flags().GetString("ip-address")
-	svc := client.Proxies
-	p := ProxyCmd{proxies: &svc}
+	p := ProxyCmd{proxies: &client.Proxies}
 	return p.Update(cmd.Context(), ProxyUpdateInput{ID: args[0], Name: name, IPAddress: ipAddress, Output: output})
 }

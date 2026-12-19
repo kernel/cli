@@ -92,6 +92,21 @@ func TestAuditLogsSearchBuildsParamsAndPrintsTable(t *testing.T) {
 	assert.Contains(t, out, "203.0.113.7")
 }
 
+func TestAuditLogsSearchShowsResourceChange(t *testing.T) {
+	buf := capturePtermOutput(t)
+	fake := &FakeAuditLogsService{
+		ListAutoPagingFunc: func(ctx context.Context, query kernel.AuditLogListParams, opts ...option.RequestOption) *pagination.PageTokenPaginationAutoPager[kernel.AuditLogEntry] {
+			entry := auditLogEntryFromJSON(`{"timestamp":"2026-07-01T12:00:00Z","auth_strategy":"kernel_staff","email":"Kernel support","change":{"action":"update","resource_type":"destination","resource_id":"dest_123","old":{"status":"active"},"new":{"status":"paused"}}}`)
+			return auditLogPager(entry, sampleAuditLogEntry("POST", "/browsers"))
+		},
+	}
+	c := AuditLogsCmd{auditLogs: fake}
+	require.NoError(t, c.Search(context.Background(), AuditLogsSearchInput{Limit: 100}))
+	assert.Contains(t, buf.String(), "Change")
+	assert.Contains(t, buf.String(), "update destination dest_123")
+	assert.Contains(t, buf.String(), "Kernel support")
+}
+
 func TestFormatAuditLogUserDoesNotRepeatUserIDWhenEmailMissing(t *testing.T) {
 	entry := sampleAuditLogEntry("POST", "/browsers")
 	entry.Email = ""

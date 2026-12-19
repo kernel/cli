@@ -360,6 +360,33 @@ func TestAPIKeysListMapsIdentityFiltersAndExpiredStatus(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestAPIKeysListSourceIPRestrictionFilter(t *testing.T) {
+	capturePtermOutput(t)
+	for _, tt := range []struct {
+		name string
+		flag BoolFlag
+		want string
+	}{
+		{name: "omitted"},
+		{name: "restricted", flag: BoolFlag{Set: true, Value: true}, want: "true"},
+		{name: "unrestricted", flag: BoolFlag{Set: true}, want: "false"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := &FakeAPIKeysService{
+				ListFunc: func(ctx context.Context, query kernel.APIKeyListParams, opts ...option.RequestOption) (*pagination.OffsetPagination[kernel.APIKey], error) {
+					values, err := query.URLQuery()
+					require.NoError(t, err)
+					assert.Equal(t, tt.flag.Set, values.Has("source_ip_restricted"))
+					assert.Equal(t, tt.want, values.Get("source_ip_restricted"))
+					return &pagination.OffsetPagination[kernel.APIKey]{}, nil
+				},
+			}
+			c := APIKeysCmd{apiKeys: fake}
+			require.NoError(t, c.List(context.Background(), APIKeysListInput{SourceIPRestricted: tt.flag}))
+		})
+	}
+}
+
 func TestAPIKeysListRejectsUnknownPrincipalType(t *testing.T) {
 	c := APIKeysCmd{apiKeys: &FakeAPIKeysService{}}
 	err := c.List(context.Background(), APIKeysListInput{PrincipalType: "robot"})
@@ -377,7 +404,47 @@ func TestAPIKeysUpdateRequiresAChange(t *testing.T) {
 	c := APIKeysCmd{apiKeys: &FakeAPIKeysService{}}
 	err := c.Update(context.Background(), APIKeysUpdateInput{ID: "key_123"})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "at least one of --name or --policy")
+	assert.Contains(t, err.Error(), "at least one of --name, --policy, or --source-networks")
+}
+
+func TestAPIKeysUpdateSourceNetworks(t *testing.T) {
+	capturePtermOutput(t)
+	for _, tt := range []struct {
+		name string
+		in   APIKeysUpdateInput
+		want string
+	}{
+		{"unchanged", APIKeysUpdateInput{Name: "renamed"}, `{"name":"renamed"}`},
+		{"replace", APIKeysUpdateInput{SourceNetworks: []string{"203.0.113.0/24", "2001:db8::/32"}}, `{"source_networks":["203.0.113.0/24","2001:db8::/32"]}`},
+		{"clear", APIKeysUpdateInput{SourceNetworks: []string{}}, `{"source_networks":[]}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := &FakeAPIKeysService{
+				UpdateFunc: func(ctx context.Context, id string, body kernel.APIKeyUpdateParams, opts ...option.RequestOption) (*kernel.APIKey, error) {
+					raw, err := json.Marshal(body)
+					require.NoError(t, err)
+					assert.JSONEq(t, tt.want, string(raw))
+					return &kernel.APIKey{ID: id}, nil
+				},
+			}
+			tt.in.ID = "key_123"
+			c := APIKeysCmd{apiKeys: fake}
+			require.NoError(t, c.Update(context.Background(), tt.in))
+		})
+	}
+}
+
+func TestAPIKeysGetShowsSourceNetworks(t *testing.T) {
+	buf := capturePtermOutput(t)
+	fake := &FakeAPIKeysService{
+		GetFunc: func(ctx context.Context, id string, query kernel.APIKeyGetParams, opts ...option.RequestOption) (*kernel.APIKey, error) {
+			return apiKeyFromJSON(`{"id":"key_123","source_networks":["203.0.113.7/32"]}`), nil
+		},
+	}
+	c := APIKeysCmd{apiKeys: fake}
+	require.NoError(t, c.Get(context.Background(), APIKeysGetInput{ID: "key_123"}))
+	assert.Contains(t, buf.String(), "Source Networks")
+	assert.Contains(t, buf.String(), "203.0.113.7/32")
 }
 
 func TestAPIKeysUpdateCanReplacePolicyWithoutRenaming(t *testing.T) {

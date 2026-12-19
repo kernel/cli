@@ -175,17 +175,21 @@ json output preserves returned public fields but omits unknown/opaque provider d
 	encryptionKey := &cobra.Command{Use: "get-encryption-key <vault>", Short: "get a vault's public key for browser-encrypted credential values", Args: cobra.ExactArgs(1), PreRunE: vaultPreRun,
 		Long: `get the public key that custom credential collection web apps use to encrypt values in the browser.
 
-use this only if you run your own credential collection web app and want values
-encrypted in the browser, sent to your backend still encrypted, and forwarded to
-KERNEL's api still encrypted. in every other case, including server-side code that
-already holds the plaintext, use value. the page encrypts each value to this key as a
-compact jwe (alg ECDH-ES, enc A256GCM, kid in the protected header), and your backend
-forwards the ciphertext unchanged as encrypted_value in credentials create/update specs.
-each vault has its own key; it is created on first request and may be cached.`,
-		Example: "  kernel vaults get-encryption-key user-vault -o json",
+use this only if your own credential collection web app encrypts values in the
+browser and your backend forwards them without decrypting them. if you already
+have the plaintext, use value in --spec-file instead.
+
+for browser-encrypted credentials, request --alg RSA-OAEP-256. use the returned
+kid, alg, and enc (A256GCM) in the protected header of each compact JWE, without compression.
+pass the ciphertext unchanged as encrypted_value in --spec-file when running
+kernel vaults credentials create or kernel vaults credentials update.
+cache the public key by vault and algorithm for the lifetime of the vault.`,
+		Example: "  kernel vaults get-encryption-key user-vault --alg RSA-OAEP-256 -o json",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return getVaultsHandler(cmd).GetEncryptionKey(cmd.Context(), args[0], vaultOutput(cmd))
+			alg, _ := cmd.Flags().GetString("alg")
+			return getVaultsHandler(cmd).GetEncryptionKey(cmd.Context(), args[0], alg, vaultOutput(cmd))
 		}}
+	encryptionKey.Flags().String("alg", "", "key management algorithm: ECDH-ES or RSA-OAEP-256")
 	addJSONOutputFlag(encryptionKey)
 	cmd.AddCommand(create, list, get, encryptionKey, newVaultDeleteCommand(false))
 
@@ -223,7 +227,12 @@ each vault has its own key; it is created on first request and may be cached.`,
 	addVaultJSONOutputFlag(itemEvents)
 	invoke := &cobra.Command{Use: "invoke <vault> <key> <operation>", Short: "invoke an operation advertised by an item", Args: cobra.ExactArgs(3), PreRunE: vaultPreRun,
 		Long: `retrieve the item and invoke only an operation listed in available_operations.
-collect returns a time-scoped url for the full credential form without clearing values.
+collect returns the full credential form for ready or pending_collection items without
+clearing values or changing readiness or version. it reuses a live KERNEL-hosted link
+or renews an expired one. the form supports totp with authenticator code confirmation
+and omits passkeys. to check for edits to a ready item, compare versions with
+'kernel vaults items get' without --wait; a version change can also come from
+'kernel vaults credentials update'.
 authorize uses the existing purchase spec. invoke it only after explicit user approval
 and when the item advertises it. it does not take card-form fields or selectors.
 for a KERNEL card/payment_request or VGS card, --browser-id (without --page-url) is required on initial

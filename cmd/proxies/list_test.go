@@ -3,27 +3,27 @@ package proxies
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/kernel/kernel-go-sdk"
 	"github.com/kernel/kernel-go-sdk/option"
 	"github.com/kernel/kernel-go-sdk/packages/pagination"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestProxyList_Empty(t *testing.T) {
 	buf := captureOutput(t)
-	fake := &FakeProxyService{
-		ListFunc: func(ctx context.Context, query kernel.ProxyListParams, opts ...option.RequestOption) (*pagination.OffsetPagination[kernel.ProxyListResponse], error) {
-			return &pagination.OffsetPagination[kernel.ProxyListResponse]{Items: []kernel.ProxyListResponse{}}, nil
-		},
-	}
-
-	p := ProxyCmd{proxies: fake}
+	p := ProxyCmd{proxies: &FakeProxyService{}}
 	err := p.List(context.Background(), ProxyListInput{})
 
 	assert.NoError(t, err)
 	assert.Contains(t, buf.String(), "No proxy configurations found")
+	assert.Contains(t, buf.String(), "Items this page: 0 Has more: no")
+	assert.NotContains(t, buf.String(), "Next:")
 }
 
 func TestProxyList_WithProxies(t *testing.T) {
@@ -54,8 +54,8 @@ func TestProxyList_WithProxies(t *testing.T) {
 	}
 
 	fake := &FakeProxyService{
-		ListFunc: func(ctx context.Context, query kernel.ProxyListParams, opts ...option.RequestOption) (*pagination.OffsetPagination[kernel.ProxyListResponse], error) {
-			return &pagination.OffsetPagination[kernel.ProxyListResponse]{Items: proxies}, nil
+		ListFunc: func(ctx context.Context, query kernel.ProxyListParams, opts ...option.RequestOption) (*pagination.PageTokenPagination[kernel.ProxyListResponse], error) {
+			return &pagination.PageTokenPagination[kernel.ProxyListResponse]{Items: proxies}, nil
 		},
 	}
 
@@ -97,7 +97,7 @@ func TestProxyList_Error(t *testing.T) {
 	_ = captureOutput(t)
 
 	fake := &FakeProxyService{
-		ListFunc: func(ctx context.Context, query kernel.ProxyListParams, opts ...option.RequestOption) (*pagination.OffsetPagination[kernel.ProxyListResponse], error) {
+		ListFunc: func(ctx context.Context, query kernel.ProxyListParams, opts ...option.RequestOption) (*pagination.PageTokenPagination[kernel.ProxyListResponse], error) {
 			return nil, errors.New("API error")
 		},
 	}
@@ -114,9 +114,9 @@ func TestProxyList_ForwardsLimitOffset(t *testing.T) {
 
 	var captured kernel.ProxyListParams
 	fake := &FakeProxyService{
-		ListFunc: func(ctx context.Context, query kernel.ProxyListParams, opts ...option.RequestOption) (*pagination.OffsetPagination[kernel.ProxyListResponse], error) {
+		ListFunc: func(ctx context.Context, query kernel.ProxyListParams, opts ...option.RequestOption) (*pagination.PageTokenPagination[kernel.ProxyListResponse], error) {
 			captured = query
-			return &pagination.OffsetPagination[kernel.ProxyListResponse]{Items: []kernel.ProxyListResponse{}}, nil
+			return &pagination.PageTokenPagination[kernel.ProxyListResponse]{}, nil
 		},
 	}
 
@@ -127,4 +127,42 @@ func TestProxyList_ForwardsLimitOffset(t *testing.T) {
 	assert.Equal(t, "203.0.113.10", captured.IPAddress.Value)
 	assert.Equal(t, int64(5), captured.Limit.Value)
 	assert.Equal(t, int64(10), captured.Offset.Value)
+}
+
+func TestProxyList_CursorContinuesFromEmptyPage(t *testing.T) {
+	buf := captureOutput(t)
+	const token = "next+/="
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/proxies", r.URL.Path)
+		q := r.URL.Query()
+		assert.Equal(t, "1", q.Get("limit"))
+		assert.Equal(t, "Example Proxy", q.Get("name"))
+		assert.Equal(t, `find '$Example!'`, q.Get("query"))
+		assert.Equal(t, "203.0.113.10", q.Get("ip_address"))
+		w.Header().Set("Content-Type", "application/json")
+		if !q.Has("page_token") {
+			assert.Equal(t, "4", q.Get("offset"))
+			w.Header().Set("X-Next-Page-Token", token)
+			_, _ = io.WriteString(w, `[]`)
+			return
+		}
+		assert.Equal(t, token, q.Get("page_token"))
+		assert.False(t, q.Has("offset"))
+		_, _ = io.WriteString(w, `[{"id":"proxy_1","name":"Example Proxy","type":"isp"}]`)
+	}))
+	defer server.Close()
+
+	client := kernel.NewClient(option.WithBaseURL(server.URL), option.WithAPIKey("test"))
+	p := ProxyCmd{proxies: &client.Proxies}
+	in := ProxyListInput{Limit: 1, Offset: 4, Name: "Example Proxy", Query: `find '$Example!'`, IPAddress: "203.0.113.10", Project: "My Project"}
+	require.NoError(t, p.List(context.Background(), in))
+	assert.Contains(t, buf.String(), "Items this page: 0 Has more: yes")
+	assert.Contains(t, buf.String(), `Next: kernel proxies list --page-token 'next+/=' --limit 1 --name 'Example Proxy' --query 'find '\''$Example!'\''' --ip-address '203.0.113.10' --project 'My Project'`)
+
+	buf.Reset()
+	in.PageToken = token
+	require.NoError(t, p.List(context.Background(), in))
+	assert.Contains(t, buf.String(), "proxy_1")
+	assert.Contains(t, buf.String(), "Items this page: 1 Has more: no")
+	assert.NotContains(t, buf.String(), "Next:")
 }

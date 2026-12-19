@@ -27,6 +27,7 @@ import (
 	"github.com/kernel/kernel-go-sdk/packages/ssestream"
 	"github.com/kernel/kernel-go-sdk/shared"
 	"github.com/pterm/pterm"
+	"github.com/samber/lo"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
@@ -35,7 +36,7 @@ import (
 // See https://github.com/kernel/kernel-go-sdk/blob/main/browser.go
 type BrowsersService interface {
 	Get(ctx context.Context, idOrName string, query kernel.BrowserGetParams, opts ...option.RequestOption) (res *kernel.BrowserGetResponse, err error)
-	List(ctx context.Context, query kernel.BrowserListParams, opts ...option.RequestOption) (res *pagination.OffsetPagination[kernel.BrowserListResponse], err error)
+	List(ctx context.Context, query kernel.BrowserListParams, opts ...option.RequestOption) (res *pagination.PageTokenPagination[kernel.BrowserListResponse], err error)
 	New(ctx context.Context, body kernel.BrowserNewParams, opts ...option.RequestOption) (res *kernel.BrowserNewResponse, err error)
 	Update(ctx context.Context, idOrName string, body kernel.BrowserUpdateParams, opts ...option.RequestOption) (res *kernel.BrowserUpdateResponse, err error)
 	DeleteByID(ctx context.Context, idOrName string, opts ...option.RequestOption) (err error)
@@ -117,7 +118,14 @@ type BrowserComputerService interface {
 // Regular expression to validate CUID2 identifiers (starts with a letter, 24 lowercase alphanumeric characters).
 var cuidRegex = regexp.MustCompile(`^[a-z][a-z0-9]{23}$`)
 
-// getAvailableViewports returns the list of supported viewport configurations.
+const macOSViewportSizes = "800x520, 800x600, 1024x666, 1024x768, 1280x832, 1280x960, 1344x872, 1344x1008, 1512x982, 1600x1040, 1600x1200, 1920x1246, 2048x1330, 3024x1964"
+
+const browserViewportFlagHelp = "Browser window WIDTHxHEIGHT[@RATE] in pixels and Hz (Linux: positive dimensions, at least 64x64 if headful; macOS: supported sizes at 60 Hz only)"
+
+const macOSViewportHelp = `On macOS, --viewport accepts only these sizes: ` + macOSViewportSizes + `.
+Only 60 Hz is accepted, and it is the default when @RATE is omitted.`
+
+// getAvailableViewports returns suggested viewport configurations for Linux.
 func getAvailableViewports() []string {
 	return []string{
 		"2560x1440@10",
@@ -427,8 +435,7 @@ func formatPrivateHosts(network kernel.BrowserNetworkConfig) string {
 	return strings.Join(network.PrivateHosts, ", ")
 }
 
-// browserLocationRows shows the effective timezone and locale with whether each
-// is the session's override or the browser region's default.
+// browserLocationRows shows the effective timezone and locale and their sources.
 func browserLocationRows(location kernel.BrowserLocation) [][]string {
 	if location.Timezone == "" && location.Locale == "" {
 		return nil
@@ -729,9 +736,11 @@ type BrowsersListInput struct {
 	Status         string
 	Limit          int
 	Offset         int
+	PageToken      string
 	Query          string
 	Region         string
 	Tags           map[string]string
+	Project        string
 }
 
 func (b BrowsersCmd) List(ctx context.Context, in BrowsersListInput) error {
@@ -758,7 +767,9 @@ func (b BrowsersCmd) List(ctx context.Context, in BrowsersListInput) error {
 	if in.Limit > 0 {
 		params.Limit = kernel.Opt(int64(in.Limit))
 	}
-	if in.Offset > 0 {
+	if in.PageToken != "" {
+		params.PageToken = kernel.Opt(in.PageToken)
+	} else if in.Offset > 0 {
 		params.Offset = kernel.Opt(int64(in.Offset))
 	}
 	if in.Query != "" {
@@ -775,7 +786,8 @@ func (b BrowsersCmd) List(ctx context.Context, in BrowsersListInput) error {
 		params.Tags = in.Tags
 	}
 
-	page, err := b.browsers.List(ctx, params)
+	var response *http.Response
+	page, err := b.browsers.List(ctx, params, option.WithResponseInto(&response))
 	if err != nil {
 		return util.CleanedUpSdkError{Err: err}
 	}
@@ -789,11 +801,55 @@ func (b BrowsersCmd) List(ctx context.Context, in BrowsersListInput) error {
 		return util.PrintPrettyJSONSlice(browsers)
 	}
 
-	if len(browsers) == 0 {
-		pterm.Info.Println("No running browsers found")
-		return nil
+	var nextToken string
+	if response != nil {
+		nextToken = response.Header.Get("X-Next-Page-Token")
 	}
+	if len(browsers) > 0 {
+		printBrowserListTable(browsers, in.IncludeDeleted || in.Status == "deleted" || in.Status == "all")
+	} else if nextToken != "" {
+		pterm.Info.Println("No browser sessions on this page")
+	} else {
+		pterm.Info.Println("No running browsers found")
+	}
+	pterm.Printf("Items this page: %d Has more: %s\n", len(browsers), lo.Ternary(nextToken != "", "yes", "no"))
+	if nextToken != "" {
+		pterm.Printf("Next: %s\n", nextBrowserListCommand(in, nextToken))
+	}
+	return nil
+}
 
+func nextBrowserListCommand(in BrowsersListInput, token string) string {
+	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'" }
+	next := "kernel browsers list --page-token " + quote(token)
+	if in.Limit > 0 {
+		next += fmt.Sprintf(" --limit %d", in.Limit)
+	}
+	if in.IncludeDeleted {
+		next += " --include-deleted"
+	}
+	for _, flag := range []struct{ name, value string }{
+		{"--status", in.Status},
+		{"--query", in.Query},
+		{"--region", in.Region},
+		{"--project", in.Project},
+	} {
+		if flag.value != "" {
+			next += " " + flag.name + " " + quote(flag.value)
+		}
+	}
+	tags := make([]string, 0, len(in.Tags))
+	for key, value := range in.Tags {
+		tags = append(tags, key+"="+value)
+	}
+	sort.Strings(tags)
+	for _, tag := range tags {
+		next += " --tag " + quote(tag)
+	}
+	return next
+}
+
+func printBrowserListTable(browsers []kernel.BrowserListResponse, showDeletedAt bool) {
 	// Prepare table data. leased_at is only present for leased pooled sessions,
 	// so keep the column out of the table when no returned browser has a lease.
 	showLeasedAt := false
@@ -811,7 +867,6 @@ func (b BrowsersCmd) List(ctx context.Context, in BrowsersListInput) error {
 		headers = append(headers, "Replay ID")
 	}
 	headers = append(headers, "CDP WS URL", "Live View URL")
-	showDeletedAt := in.IncludeDeleted || in.Status == "deleted" || in.Status == "all"
 	if showDeletedAt {
 		headers = append(headers, "Deleted At")
 	}
@@ -870,7 +925,6 @@ func (b BrowsersCmd) List(ctx context.Context, in BrowsersListInput) error {
 	}
 
 	PrintTableNoPad(tableData, true)
-	return nil
 }
 
 func (b BrowsersCmd) Create(ctx context.Context, in BrowsersCreateInput) error {
@@ -1370,6 +1424,15 @@ func (b BrowsersCmd) Get(ctx context.Context, in BrowsersGetInput) error {
 	if browser.UsageStatus != "" {
 		tableData = append(tableData, []string{"Usage Status", string(browser.UsageStatus)})
 	}
+	if browser.Usage.JSON.UptimeMs.Valid() {
+		tableData = append(tableData, []string{"Uptime (ms)", strconv.FormatInt(browser.Usage.UptimeMs, 10)})
+	}
+	if browser.Usage.JSON.CurrentMemoryBytes.Valid() {
+		tableData = append(tableData, []string{"Current Guest Memory (bytes)", strconv.FormatInt(browser.Usage.CurrentMemoryBytes, 10)})
+	}
+	if browser.Usage.JSON.PeakMemoryBytes.Valid() {
+		tableData = append(tableData, []string{"Peak Guest Memory (bytes)", strconv.FormatInt(browser.Usage.PeakMemoryBytes, 10)})
+	}
 	if browser.Cost.JSON.Status.Valid() {
 		tableData = append(tableData, []string{"Cost Status", string(browser.Cost.Status)})
 		if browser.Cost.JSON.EstimatedUsageSpendUsd.Valid() {
@@ -1529,13 +1592,13 @@ func (b BrowsersCmd) Update(ctx context.Context, in BrowsersUpdateInput) error {
 		return fmt.Errorf("cannot specify both --timezone and --clear-timezone")
 	}
 	if in.SetTimezone && in.Timezone == "" {
-		return fmt.Errorf("--timezone requires a non-empty value; use --clear-timezone to go back to the browser region's default")
+		return fmt.Errorf("--timezone requires a non-empty value; use --clear-timezone to remove the override")
 	}
 	if in.SetLocale && in.ClearLocale {
 		return fmt.Errorf("cannot specify both --locale and --clear-locale")
 	}
 	if in.SetLocale && in.Locale == "" {
-		return fmt.Errorf("--locale requires a non-empty value; use --clear-locale to go back to the browser region's default")
+		return fmt.Errorf("--locale requires a non-empty value; use --clear-locale to remove the override")
 	}
 
 	hasProxyChange := proxySel.set()
@@ -1618,8 +1681,7 @@ func (b BrowsersCmd) Update(ctx context.Context, in BrowsersUpdateInput) error {
 		params.StartURL = kernel.String(in.StartURL)
 	}
 
-	// Handle location changes. Null clears an override so the browser uses its
-	// region's default.
+	// Null clears an override so the browser can fall back to its proxy or region.
 	if in.ClearTimezone {
 		params.Location.Timezone = param.Null[string]()
 	} else if in.SetTimezone {
@@ -3402,6 +3464,9 @@ var browsersListCmd = &cobra.Command{
 	Short: "List browser sessions",
 	Long: `List browser sessions. By default, only active sessions are listed.
 
+When another page is available, table output shows a Next command. Run it to
+continue with the same filters. Use --page-token instead of the deprecated --offset.
+
 With --status=deleted or --status=all, --query and --tag only match sessions
 created in the last 24 hours, including active sessions with --status=all.
 Use --status=active to search all active sessions.`,
@@ -3424,10 +3489,18 @@ including Start-Up trials. Other plans get insufficient_plan. macOS browsers are
 headful and run only in us-east. Creation can fail with
 platform_unavailable when no macOS capacity is configured. On macOS, the command
 reports unsupported_configuration and lists the offending options if you set
---headless=true, --memory, --gpu, --video-memory, --profile-id, --profile-name,
---fingerprint-os, --bandwidth-download-mbps, --bandwidth-upload-mbps,
+--headless=true, --memory, --gpu, --video-memory, --fingerprint-os,
+--bandwidth-download-mbps, --bandwidth-upload-mbps,
 --standby-idle-timeout-seconds, or a --region other than us-east.
---locale and --timezone overrides do not change placement.
+--locale and --timezone overrides do not change placement. For each override you
+omit, the browser uses the managed proxy's configured location when available,
+or the browser region's default. --start-url navigation is best-effort and is
+attempted after location settings are applied.
+
+On Linux, omitting --viewport uses the browser image's default (1920x1080 at
+25 Hz, or 60 Hz for GPU browsers). When you supply dimensions without @RATE,
+GPU browsers use 60 Hz and other Linux browsers derive it from the size.
+` + macOSViewportHelp + `
 
 Use --challenge-handling to handle challenges such as CAPTCHAs automatically.
 It is off by default. Enabling it alone keeps direct egress; choose a proxy
@@ -3489,12 +3562,18 @@ var browsersGetCmd = &cobra.Command{
 	Short: "Get detailed information about a browser session by ID or name",
 	Long: `Retrieve and display a browser session's configuration, URLs, and status.
 
+The timezone and locale each show their source: a session override (override),
+the proxy's configured location (proxy), or the browser region's default (default).
+
 The standby idle timeout measures how long the browser waits after its last
 connection closes before entering standby. It is omitted when the browser uses
 the platform default.
 
-With --output=json, usage metrics are included for live sessions when available.
-For deleted sessions, use --include-deleted; usage is available once its status is ready.
+Usage metrics are shown for live sessions when available. Current guest memory
+is omitted for standby or deleted sessions. Peak guest memory is per lease for
+pooled sessions and is omitted if unavailable, for example if the session went
+into standby before deletion. Use --include-deleted to see a deleted session;
+its usage appears once the usage status is ready.
 
 Use --include-cost to request the session's provisional usage cost. Cost is
 omitted by default and is not returned by browser list or other browser commands.
@@ -3566,6 +3645,10 @@ Supported operations:
   - Change how long the browser waits before standby (--standby-idle-timeout-seconds)
   - Replace or remove the egress allowlist (--allowed-host or --clear-allowed-hosts)
 
+` + macOSViewportHelp + `
+On Linux, if you supply --viewport without @RATE, GPU browsers use 60 Hz and
+other browsers derive the rate from the size.
+
 Notes:
   - --standby-idle-timeout-seconds is not supported on GPU browsers or macOS browsers.
     A browser acquired from a pool returns to the platform default when released.
@@ -3573,16 +3656,20 @@ Notes:
     It is available on browsers created with challenge handling enabled and on macOS browsers. Omit it
     to leave the setting unchanged.
   - Use only one proxy flag. --proxy-mode=auto restores automatic egress after a selected proxy.
-    Changing the proxy does not change challenge handling.
+    Changing the proxy does not change challenge handling. If a proxy change affects the
+    browser's location, the location applies before the new proxy is saved. Traffic switches
+    asynchronously. If you see browser_location_unconfirmed, use 'kernel browsers create'
+    to start a new browser. If applying a saved override fails without a proxy change,
+    retry the location update.
   - Bandwidth limits can't be changed on macOS or pooled browsers. If the browser can't apply a change
     right now, retry later. The limits don't appear in browser command output.
   - Profiles can only be loaded into sessions that don't already have a profile.
   - --start-url navigation is best-effort: the update succeeds even if the page fails to load.
   - --start-url combined with --profile-id/--profile-name overrides the profile's restored tabs.
   - --tag replaces the entire tag set (it is not merged with existing tags).
-  - --timezone and --locale apply without restarting the browser. --clear-timezone and
-    --clear-locale go back to the browser region's default. Omit a flag to leave that field unchanged.
-    --start-url in the same update opens once the new location applies.
+  - Use --timezone or --locale to replace an override. Omit the flag to keep that override.
+    Use --clear-timezone or --clear-locale to use the proxy-derived value when available,
+    or the browser region's default.
   - --allowed-host replaces an existing allowlist only; it cannot add one to a browser created
     without one. Omit to leave the list unchanged; an empty list is invalid.
   - --clear-allowed-hosts removes the allowlist and returns to unfiltered egress. Once removed,
@@ -3621,7 +3708,8 @@ func init() {
 	browsersListCmd.Flags().Bool("include-deleted", false, "DEPRECATED: Use --status instead. Include soft-deleted browser sessions in the results")
 	browsersListCmd.Flags().String("status", "", "Filter by status: 'active' (default), 'deleted', or 'all'")
 	browsersListCmd.Flags().Int("limit", 0, "Maximum number of results to return (default 20, max 100)")
-	browsersListCmd.Flags().Int("offset", 0, "Number of results to skip (for pagination)")
+	browsersListCmd.Flags().Int("offset", 0, "Deprecated: use --page-token instead. Number of sessions to skip (default 0); ignored when --page-token is set")
+	browsersListCmd.Flags().String("page-token", "", "Continue listing with the token from the previous page's Next command")
 	browsersListCmd.Flags().String("query", "", "Search by browser name, session ID, profile name or ID, proxy ID, or pool name. With --status=deleted or --status=all, searches only browsers created in the last 24 hours, including active browsers; use --status=active to search all active browsers")
 	browsersListCmd.Flags().String("region", "", "Filter by geographic region: 'us-east', 'us-west', 'eu-west', or 'ap-southeast' (omit to list sessions in all regions)")
 	browsersListCmd.Flags().StringArray("tag", nil, "Filter by tag KEY=VALUE (repeatable; every pair must match). With --status=deleted or --status=all, matches only browsers created in the last 24 hours; use --status=active to match all active browsers")
@@ -3662,7 +3750,7 @@ func init() {
 	browsersUpdateCmd.Flags().String("profile-id", "", "Profile ID to load into the browser session (mutually exclusive with --profile-name)")
 	browsersUpdateCmd.Flags().String("profile-name", "", "Profile name to load into the browser session (mutually exclusive with --profile-id)")
 	browsersUpdateCmd.Flags().Bool("save-changes", false, "If set, save changes back to the profile when the session ends")
-	browsersUpdateCmd.Flags().String("viewport", "", "Browser viewport WIDTHxHEIGHT[@RATE] (positive dimensions; headful browsers require width and height of at least 64)")
+	browsersUpdateCmd.Flags().String("viewport", "", browserViewportFlagHelp)
 	browsersUpdateCmd.Flags().Bool("force", false, "Force viewport resize even when a live view or recording/replay is active")
 	browsersUpdateCmd.Flags().String("telemetry", "", "Update telemetry: --telemetry=all (reset to default set), --telemetry=off (disable), or merge a comma-separated category list into the current selection. "+telemetryCategoryFlagHelp+" "+networkTelemetryVaultHelp)
 	browsersUpdateCmd.Flags().String("telemetry-cdp-exclude", "", "Leave the named CDP methods out of control telemetry's cdp_command events, comma-separated (e.g. Input.dispatchMouseEvent,Page.captureScreenshot); --telemetry-cdp-exclude=none clears the list. Excluded commands are still relayed to the browser, they just produce no event")
@@ -3674,10 +3762,10 @@ func init() {
 	browsersUpdateCmd.Flags().Bool("clear-allowed-hosts", false, "Remove the egress allowlist and return to unfiltered egress; an allowlist cannot be added back to this browser")
 	browsersUpdateCmd.Flags().String("expected-allowlist-revision", "", "Optimistic concurrency precondition from the last browser response's network.allowlist_state.revision; requires --mutation-id and an allowlist change")
 	browsersUpdateCmd.Flags().String("mutation-id", "", "Unique ID for this conditional allowlist update; requires --expected-allowlist-revision. Reuse it with the same revision and payload when retrying an uncertain update")
-	browsersUpdateCmd.Flags().String("timezone", "", "Set the session timezone (IANA, e.g. America/Los_Angeles) (mutually exclusive with --clear-timezone)")
-	browsersUpdateCmd.Flags().Bool("clear-timezone", false, "Clear the session timezone override and use the browser region's default")
-	browsersUpdateCmd.Flags().String("locale", "", "Set the session locale used for languages and date and number formatting (BCP 47, e.g. de-DE) (mutually exclusive with --clear-locale)")
-	browsersUpdateCmd.Flags().Bool("clear-locale", false, "Clear the session locale override and use the browser region's default")
+	browsersUpdateCmd.Flags().String("timezone", "", "Replace the session's IANA timezone override (e.g. America/Los_Angeles); omit to keep it (mutually exclusive with --clear-timezone)")
+	browsersUpdateCmd.Flags().Bool("clear-timezone", false, "Clear the timezone override; use the proxy-derived timezone if available, otherwise the browser region's default")
+	browsersUpdateCmd.Flags().String("locale", "", "Replace the session's supported canonical BCP 47 locale override (e.g. de-DE); omit to keep it (mutually exclusive with --clear-locale)")
+	browsersUpdateCmd.Flags().Bool("clear-locale", false, "Clear the locale override; use the proxy-derived locale if available, otherwise the browser region's default")
 	browsersUpdateCmd.Flags().String("start-url", "", "Navigate the browser to this URL after applying the update. Overrides the restored tabs when a profile is loaded in the same update. Navigation is best-effort, so failures do not fail the update")
 
 	browsersCmd.AddCommand(browsersListCmd)
@@ -3707,8 +3795,16 @@ func init() {
 	replaysRoot := &cobra.Command{Use: "replays", Short: "Manage browser replays"}
 	replaysList := &cobra.Command{Use: "list <id>", Short: "List replays for a browser", Args: cobra.ExactArgs(1), RunE: runBrowsersReplaysList}
 	addJSONOutputFlag(replaysList)
-	replaysStart := &cobra.Command{Use: "start <id>", Short: "Start a replay recording", Args: cobra.ExactArgs(1), RunE: runBrowsersReplaysStart}
-	replaysStart.Flags().Int("framerate", 0, "Recording framerate (fps)")
+	replaysStart := &cobra.Command{
+		Use:   "start <id>",
+		Short: "Start a replay recording",
+		Long: `Record a browser session and return its replay ID. Only macOS or GPU browsers
+accept --framerate values above 20 fps. macOS recordings use the actual frame
+rate of the live-view stream regardless of --framerate.`,
+		Args: cobra.ExactArgs(1),
+		RunE: runBrowsersReplaysStart,
+	}
+	replaysStart.Flags().Int("framerate", 0, "Recording framerate (1-60 fps; above 20 only on macOS or GPU browsers)")
 	replaysStart.Flags().Int("max-duration", 0, "Maximum duration in seconds")
 	replaysStart.Flags().Bool("record-audio", false, "Record audio in addition to video (default is video-only)")
 	addJSONOutputFlag(replaysStart)
@@ -3995,13 +4091,13 @@ unrestricted code execution inside the browser VM and is not sandboxed.`,
 	browsersCreateCmd.Flags().StringSlice("private-host", nil, "Destinations the browser reaches directly through its own network instead of Kernel-managed egress, for private hosts on a VPN or tunnel the session joins (repeat or comma-separated, max 32). Accepts hostname patterns ('*.example.ts.net'), IPs ('10.1.30.63', '[fd00::1]'), and private CIDRs ('100.64.0.0/10'). Replaces the default private ranges (RFC1918, 100.64.0.0/10, fc00::/7); omit to keep them. Fixed once the session is created")
 	browsersCreateCmd.Flags().StringSlice("allowed-host", nil, "Set an egress allowlist at creation: the only destinations the browser may reach through Kernel-managed egress (repeat or comma-separated, max 100); anything else is refused with a 403 (network_policy_denied). Filters Kernel-managed egress only, not all browser VM traffic. Accepts exact hostnames ('example.com'), a leading wildcard matching subdomains only ('*.example.com'), public IPs ('8.8.8.8', '[2001:4860:4860::8888]'), and public CIDRs ('8.8.4.0/24'). No ports, paths, or schemes. --start-url must be allowed. Omit for unfiltered egress; an empty list is invalid. Requires proxy v3; cannot be combined with --pool-id or --pool-name, even with --yes. An existing list can be replaced or removed with 'browsers update'; it cannot be added later if omitted at creation or removed")
 	browsersCreateCmd.Flags().StringArray("proxy-route", nil, "Route HOST[,HOST...]=PROXY through a proxy (repeatable, max 10 routes and 50 hosts per route). PROXY is an ID by default; use id:ID or name:NAME explicitly. Exact hosts beat wildcards (longer suffixes win); *.example.com excludes example.com. Unmatched hosts use --proxy-* or default egress. Routes also apply to start_url and other setup traffic. Create-only")
-	browsersCreateCmd.Flags().String("start-url", "", "Initial page to open on launch")
+	browsersCreateCmd.Flags().String("start-url", "", "Initial page to open after applying location settings (best-effort)")
 	browsersCreateCmd.Flags().Bool("start-replay", false, "Start replay recording when the browser is created or acquired; with --pool-id or --pool-name, overrides the pool's configured default")
-	browsersCreateCmd.Flags().String("timezone", "", "Session timezone (IANA, e.g. Europe/Berlin); defaults to the browser region's timezone")
-	browsersCreateCmd.Flags().String("locale", "", "Session locale used for languages and date and number formatting (BCP 47, e.g. de-DE); defaults to the browser region's locale")
+	browsersCreateCmd.Flags().String("timezone", "", "Session timezone override (IANA, e.g. Europe/Berlin); omit to use the managed proxy's timezone if available, otherwise the browser region's default")
+	browsersCreateCmd.Flags().String("locale", "", "Session locale override (supported canonical BCP 47, e.g. de-DE); omit to use the managed proxy's locale if available, otherwise the browser region's default")
 	browsersCreateCmd.Flags().StringSlice("extension", []string{}, "Extension IDs or names to load (repeatable; may be passed multiple times or comma-separated)")
-	browsersCreateCmd.Flags().String("viewport", "", "Browser viewport WIDTHxHEIGHT[@RATE] (positive dimensions; headful browsers require width and height of at least 64)")
-	browsersCreateCmd.Flags().Bool("viewport-interactive", false, "Interactively select viewport size from list")
+	browsersCreateCmd.Flags().String("viewport", "", browserViewportFlagHelp)
+	browsersCreateCmd.Flags().Bool("viewport-interactive", false, "Interactively choose a viewport preset for the browser's host OS")
 	browsersCreateCmd.Flags().StringArray("vault", nil, "Vault ID or name to attach for credential/card fill at creation (repeatable, max 20; incompatible with pools; see vaults --help)")
 	browsersCreateCmd.Flags().String("pool-id", "", "Browser pool ID to acquire from (mutually exclusive with --pool-name)")
 	browsersCreateCmd.Flags().String("pool-name", "", "Browser pool name to acquire from (mutually exclusive with --pool-id)")
@@ -4048,7 +4144,7 @@ body from the API. This mode accepts one value per request header and a
 	browsersCmd.AddCommand(curlCmd)
 
 	telemetryRoot := &cobra.Command{Use: "telemetry", Short: "Browser telemetry operations"}
-	telemetryStream := &cobra.Command{Use: "stream <id>", Short: "Stream live telemetry events", Args: cobra.ExactArgs(1), RunE: runBrowsersTelemetryStream}
+	telemetryStream := &cobra.Command{Use: "stream <id>", Short: "Stream live telemetry events", Long: "Stream live telemetry events.\n\n" + pageCrashTelemetryHelp, Args: cobra.ExactArgs(1), RunE: runBrowsersTelemetryStream}
 	telemetryStream.Flags().StringSlice("categories", []string{}, "Filter by event category (console,network,page,interaction,control,platform,connection,system,screenshot,captcha,monitor)")
 	telemetryStream.Flags().StringSlice("types", []string{}, "Deliver only these event types, filtered server-side (e.g. captcha_solve_started,captcha_challenge_result)")
 	telemetryStream.Flags().Int64("seq", -1, "Resume after sequence number N (Last-Event-ID); replays events with seq > N. Default -1 streams from now")
@@ -4057,7 +4153,7 @@ body from the API. This mode accepts one value per request header and a
 	telemetryStream.MarkFlagsMutuallyExclusive("seq", "replay")
 	telemetryRoot.AddCommand(telemetryStream)
 
-	telemetryEvents := &cobra.Command{Use: "events <id>", Short: "Read historical telemetry events (paged)", Args: cobra.ExactArgs(1), RunE: runBrowsersTelemetryEvents}
+	telemetryEvents := &cobra.Command{Use: "events <id>", Short: "Read historical telemetry events (paged)", Long: "Read historical telemetry events.\n\n" + pageCrashTelemetryHelp, Args: cobra.ExactArgs(1), RunE: runBrowsersTelemetryEvents}
 	telemetryEvents.Flags().Int64("limit", 0, "Maximum number of events per page (1-100, default 20)")
 	telemetryEvents.Flags().Int64("offset", 0, "Pagination cursor: pass the X-Next-Offset from a previous response")
 	telemetryEvents.Flags().String("order", "", "Read direction: asc (default) reads oldest first, desc reads newest first (cannot be combined with --since)")
@@ -4082,8 +4178,10 @@ func runBrowsersList(cmd *cobra.Command, args []string) error {
 	status, _ := cmd.Flags().GetString("status")
 	limit, _ := cmd.Flags().GetInt("limit")
 	offset, _ := cmd.Flags().GetInt("offset")
+	pageToken, _ := cmd.Flags().GetString("page-token")
 	query, _ := cmd.Flags().GetString("query")
 	region, _ := cmd.Flags().GetString("region")
+	project, _ := cmd.Flags().GetString("project")
 	tags, _ := tagsFromFlag(cmd, "tag")
 	return b.List(cmd.Context(), BrowsersListInput{
 		Output:         out,
@@ -4091,9 +4189,11 @@ func runBrowsersList(cmd *cobra.Command, args []string) error {
 		Status:         status,
 		Limit:          limit,
 		Offset:         offset,
+		PageToken:      pageToken,
 		Query:          query,
 		Region:         region,
 		Tags:           tags,
+		Project:        resolveProjectSelection(project),
 	})
 }
 
@@ -4288,11 +4388,15 @@ func runBrowsersCreate(cmd *cobra.Command, args []string) error {
 		if viewport != "" && interactive.IsInteractive() {
 			pterm.Warning.Println("Both --viewport and --viewport-interactive specified; using interactive mode")
 		}
+		presets := getAvailableViewports()
+		if platformOS == string(kernel.BrowserOsMacos) {
+			presets = strings.Split(macOSViewportSizes, ", ")
+		}
 		selectedViewport, err := interactive.Select(
 			"viewport selection",
-			"pass --viewport instead of --viewport-interactive (e.g. --viewport 1920x1080@25)",
+			fmt.Sprintf("pass --viewport instead of --viewport-interactive (e.g. --viewport %s)", presets[0]),
 			"Select a viewport size:",
-			getAvailableViewports(),
+			presets,
 		)
 		if err != nil {
 			return err

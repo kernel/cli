@@ -15,7 +15,7 @@ const proxyTypeDatacenter = "datacenter"
 
 // ProxyService defines the subset of the Kernel SDK proxy client that we use.
 type ProxyService interface {
-	List(ctx context.Context, query kernel.ProxyListParams, opts ...option.RequestOption) (res *pagination.OffsetPagination[kernel.ProxyListResponse], err error)
+	List(ctx context.Context, query kernel.ProxyListParams, opts ...option.RequestOption) (*pagination.PageTokenPagination[kernel.ProxyListResponse], error)
 	Get(ctx context.Context, id string, opts ...option.RequestOption) (res *kernel.ProxyGetResponse, err error)
 	New(ctx context.Context, body kernel.ProxyNewParams, opts ...option.RequestOption) (res *kernel.ProxyNewResponse, err error)
 	Update(ctx context.Context, id string, body kernel.ProxyUpdateParams, opts ...option.RequestOption) (res *kernel.ProxyUpdateResponse, err error)
@@ -43,6 +43,8 @@ type ProxyListInput struct {
 	IPAddress string
 	Limit     int
 	Offset    int
+	PageToken string
+	Project   string
 	Output    string
 }
 

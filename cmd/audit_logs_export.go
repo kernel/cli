@@ -553,9 +553,11 @@ var auditLogsExportCmd = &cobra.Command{
 var auditLogsExportCreateCmd = &cobra.Command{
 	Use:   "create",
 	Short: "Create an S3 audit log export destination",
-	Long:  "Create an S3 audit log export destination. The destination is created paused; test it and then activate it with 'kernel audit-logs export resume <id>'.",
-	Args:  cobra.NoArgs,
-	RunE:  runAuditLogsExportCreate,
+	Long: `Create a paused S3 audit log export destination. Requires an active paid plan.
+Run 'kernel audit-logs export test <id>' and, when it passes, activate the
+destination with 'kernel audit-logs export resume <id>'.`,
+	Args: cobra.NoArgs,
+	RunE: runAuditLogsExportCreate,
 }
 
 var auditLogsExportListCmd = &cobra.Command{
@@ -575,14 +577,17 @@ var auditLogsExportGetCmd = &cobra.Command{
 var auditLogsExportUpdateCmd = &cobra.Command{
 	Use:   "update <id>",
 	Short: "Update an audit log export destination",
-	Args:  cobra.ExactArgs(1),
-	RunE:  runAuditLogsExportUpdate,
+	Long: `Update selected settings on an audit log export destination. Requires an
+active paid plan. If a concurrent change prevents the update, check the latest
+settings with 'kernel audit-logs export get <id>' and retry.`,
+	Args: cobra.ExactArgs(1),
+	RunE: runAuditLogsExportUpdate,
 }
 
 var auditLogsExportPauseCmd = &cobra.Command{
 	Use:   "pause <id>",
 	Short: "Pause an audit log export destination",
-	Long:  "Pause an audit log export destination. Pausing prevents new delivery attempts; an S3 upload already in progress may still complete.",
+	Long:  "Pause an audit log export destination. Requires an active paid plan. Pausing prevents new delivery attempts; an S3 upload already in progress may still complete.",
 	Args:  cobra.ExactArgs(1),
 	RunE:  runAuditLogsExportPause,
 }
@@ -590,7 +595,7 @@ var auditLogsExportPauseCmd = &cobra.Command{
 var auditLogsExportResumeCmd = &cobra.Command{
 	Use:   "resume <id>",
 	Short: "Resume an audit log export destination",
-	Long:  "Resume an audit log export destination. Delivery starts from the time of the resume; events recorded while paused are not exported.",
+	Long:  "Resume an audit log export destination. Requires an active paid plan. Delivery starts from the time of the resume; events recorded while paused are not exported.",
 	Args:  cobra.ExactArgs(1),
 	RunE:  runAuditLogsExportResume,
 }
@@ -605,9 +610,11 @@ var auditLogsExportDeleteCmd = &cobra.Command{
 var auditLogsExportTestCmd = &cobra.Command{
 	Use:   "test <id>",
 	Short: "Test an audit log export destination",
-	Long:  "Test an audit log export destination by assuming its role and writing a test object. Exits non-zero when the test fails.",
-	Args:  cobra.ExactArgs(1),
-	RunE:  runAuditLogsExportTest,
+	Long: `Test that Kernel can write to the destination with its configured role by
+uploading a temporary object with the same metadata as a real export. Requires
+an active paid plan. Exits non-zero when the test fails.`,
+	Args: cobra.ExactArgs(1),
+	RunE: runAuditLogsExportTest,
 }
 
 func init() {
