@@ -606,10 +606,13 @@ func TestTelemetryEvents_EmptyJSON(t *testing.T) {
 	assert.JSONEq(t, `{"events":[]}`, out)
 }
 
-func TestTelemetryEvents_PageCrashJSON(t *testing.T) {
-	raw := `{"seq":7,"event":{"type":"page_crashed","category":"page","ts":123,"source":{"metadata":{"target_id":"target-1","target_type":"page"}},"data":{"status":"killed","error_code":9}}}`
-	var event kernel.BrowserTelemetryEventsResponse
-	if err := json.Unmarshal([]byte(raw), &event); err != nil {
+func TestTelemetryEvents_PreservesEventDataJSON(t *testing.T) {
+	raw := `[
+		{"seq":7,"event":{"type":"page_crashed","category":"page","ts":123,"source":{"metadata":{"target_id":"target-1","target_type":"page"}},"data":{"status":"killed","error_code":9}}},
+		{"seq":8,"event":{"type":"proxy_error","category":"network","ts":456,"data":{"request_id":"request-1","code":"origin_stream_reset","status":502}}}
+	]`
+	var events []kernel.BrowserTelemetryEventsResponse
+	if err := json.Unmarshal([]byte(raw), &events); err != nil {
 		t.Fatal(err)
 	}
 	b := BrowsersCmd{
@@ -617,13 +620,13 @@ func TestTelemetryEvents_PageCrashJSON(t *testing.T) {
 			return &kernel.BrowserGetResponse{SessionID: "sess-1"}, nil
 		}},
 		telemetry: &FakeBrowserTelemetryService{EventsFunc: func(context.Context, string, kernel.BrowserTelemetryEventsParams, ...option.RequestOption) (*pagination.OffsetPagination[kernel.BrowserTelemetryEventsResponse], error) {
-			return &pagination.OffsetPagination[kernel.BrowserTelemetryEventsResponse]{Items: []kernel.BrowserTelemetryEventsResponse{event}}, nil
+			return &pagination.OffsetPagination[kernel.BrowserTelemetryEventsResponse]{Items: events}, nil
 		}},
 	}
 	out := captureStdout(t, func() {
 		assert.NoError(t, b.TelemetryEvents(context.Background(), BrowsersTelemetryEventsInput{Identifier: "sess-1", Output: "json"}))
 	})
-	assert.JSONEq(t, `{"events":[`+raw+`]}`, out)
+	assert.JSONEq(t, `{"events":`+raw+`}`, out)
 }
 
 func TestTelemetryEvents_OffsetIgnoresSinceKeepsUntil(t *testing.T) {

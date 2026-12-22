@@ -210,13 +210,15 @@ func TestVaultCreateScopeAndImmutableName(t *testing.T) {
 func TestVaultEncryptionKeyAlgorithmsAndOutput(t *testing.T) {
 	const ec = `{"kid":"ec-key","alg":"ECDH-ES","enc":"A256GCM","jwk":{"kty":"EC","crv":"P-256","x":"ec_x","y":"ec_y"}}`
 	const rsa = `{"kid":"rsa-key","alg":"RSA-OAEP-256","enc":"A256GCM","jwk":{"kty":"RSA","n":"rsa_modulus","e":"AQAB"}}`
+	const hpke = `{"kid":"hpke-key","alg":"HPKE-ML-KEM-768","enc":"A256GCM","jwk":{"kty":"AKP","alg":"ML-KEM-768","pub":"ml_kem_public_key"}}`
 	for _, tt := range []struct {
 		name, alg, response string
 		present, absent     []string
 	}{
 		{"omitted", "", ec, []string{"jwk crv", "jwk x", "jwk y", "P-256"}, []string{"jwk n", "jwk e"}},
 		{"ec", "ECDH-ES", ec, []string{"jwk crv", "jwk x", "jwk y", "ec_x", "ec_y"}, []string{"jwk n", "jwk e"}},
-		{"rsa", "RSA-OAEP-256", rsa, []string{"jwk n", "jwk e", "rsa_modulus", "AQAB"}, []string{"jwk crv", "jwk x", "jwk y"}},
+		{"rsa", "RSA-OAEP-256", rsa, []string{"jwk n", "jwk e", "rsa_modulus", "AQAB"}, []string{"jwk crv", "jwk x", "jwk y", "jwk pub"}},
+		{"hpke", "HPKE-ML-KEM-768", hpke, []string{"AKP", "jwk alg", "jwk pub", "ml_kem_public_key"}, []string{"jwk crv", "jwk x", "jwk y", "jwk n", "jwk e"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			client := vaultTestClient(t, func(w http.ResponseWriter, r *http.Request) {

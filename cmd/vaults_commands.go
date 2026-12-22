@@ -179,17 +179,26 @@ use this only if your own credential collection web app encrypts values in the
 browser and your backend forwards them without decrypting them. if you already
 have the plaintext, use value in --spec-file instead.
 
-for browser-encrypted credentials, request --alg RSA-OAEP-256. use the returned
-kid, alg, and enc (A256GCM) in the protected header of each compact JWE, without compression.
-pass the ciphertext unchanged as encrypted_value in --spec-file when running
+choose --alg RSA-OAEP-256 for compact JWE. put the returned kid, alg, and enc
+(A256GCM) in each protected header; do not use compression.
+
+choose --alg HPKE-ML-KEM-768 for the hpke-v1 envelope instead of JWE. the AKP key's
+pub field is the 1184-byte ML-KEM-768 public key in unpadded base64url. use HPKE
+base mode with ML-KEM-768, HKDF-SHA256, and AES-256-GCM, a fresh sender per field,
+empty associated data, and UTF-8 info "kernel.vault.credential.hpke-v1.<kid>".
+the envelope is hpke-v1.<kid>.<payload>, where payload is the 1088-byte
+encapsulation followed by the ciphertext (including its tag), encoded together
+as unpadded base64url. use --output=json to get the full public key.
+
+pass the encrypted value unchanged as encrypted_value in --spec-file when running
 kernel vaults credentials create or kernel vaults credentials update.
 cache the public key by vault and algorithm for the lifetime of the vault.`,
-		Example: "  kernel vaults get-encryption-key user-vault --alg RSA-OAEP-256 -o json",
+		Example: "  kernel vaults get-encryption-key user-vault --alg RSA-OAEP-256 -o json\n  kernel vaults get-encryption-key user-vault --alg HPKE-ML-KEM-768 -o json",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			alg, _ := cmd.Flags().GetString("alg")
 			return getVaultsHandler(cmd).GetEncryptionKey(cmd.Context(), args[0], alg, vaultOutput(cmd))
 		}}
-	encryptionKey.Flags().String("alg", "", "key management algorithm: ECDH-ES or RSA-OAEP-256")
+	encryptionKey.Flags().String("alg", "", "public-key algorithm: ECDH-ES, RSA-OAEP-256 (compact JWE), or HPKE-ML-KEM-768 (hpke-v1)")
 	addJSONOutputFlag(encryptionKey)
 	cmd.AddCommand(create, list, get, encryptionKey, newVaultDeleteCommand(false))
 
@@ -279,6 +288,9 @@ completed means fields were filled, not website acceptance, login, or payment su
 failed may leave partial writes; unknown quarantines the browser. fill never submits,
 so a retry is safe. retry only after checking the page, and never in an automatic loop.
 never fall back to aliases. requests are not automatically retried.
+an immediate retry after an indeterminate fill can wait up to 15 seconds for the
+previous attempt's browser lock to expire, and can still report a conflict for up to
+a minute while the browser's host finishes the previous fill.
 api validation errors (400/403/404/409) include http status, recognized error codes,
 and corrective guidance; no fields were written by that request. inspect and correct
 the cause before deciding on a new fill. transport loss remains an uncertain outcome.
@@ -341,7 +353,8 @@ attestation failure with proof no intent was dispatched. other recovery states m
 collect/authorize/prepare_checkout/link_balance_setup/1pw_recover/restart_verification may use --open.
 --open on card_enrollment or spend_approval is for a human cardholder on their own machine.
 agents must omit --open and share capability links privately, never open them for cardholders.
-fill returns value-free per-field outcomes;
+fill returns value-free outcomes in binding order. after the first failed or unknown
+field, later fields are not_attempted. if the whole result is lost, every field is unknown.
 completed exits 0, failed/unknown exit nonzero with valid json retained on stdout in -o json.
 
 ` + vaultPasskeyOperationHelp + `

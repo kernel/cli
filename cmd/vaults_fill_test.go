@@ -24,6 +24,7 @@ const readyFillCardFixture = `{"id":"item-1","key":"order-1","type":"card","spec
 const completedFillFixture = `{"type":"fill","status":"completed","fields":[{"index":0,"status":"filled"},{"index":1,"status":"filled"},{"index":2,"status":"filled"}]}`
 const failedFillFixture = `{"type":"fill","status":"failed","fields":[{"index":0,"status":"filled"},{"index":1,"status":"failed","error_code":"element_not_found"},{"index":2,"status":"not_attempted"}]}`
 const unknownFillFixture = `{"type":"fill","status":"unknown","fields":[{"index":0,"status":"filled"},{"index":1,"status":"unknown","error_code":"timeout"},{"index":2,"status":"not_attempted"}]}`
+const lostFillFixture = `{"type":"fill","status":"unknown","fields":[{"index":0,"status":"unknown"},{"index":1,"status":"unknown"},{"index":2,"status":"unknown"}]}`
 
 func TestVaultFillParamsValidation(t *testing.T) {
 	client := vaultTestClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -256,6 +257,9 @@ func TestVaultFillCLIOutcomesAndFailures(t *testing.T) {
 		{"completed", completedFillFixture, 200, 0, false},
 		{"failed", failedFillFixture, 200, 1, false},
 		{"unknown", unknownFillFixture, 200, 1, false},
+		{"lost result", lostFillFixture, 200, 1, false},
+		{"multiple unknown fields after a successful write", strings.Replace(unknownFillFixture, `"status":"not_attempted"`, `"status":"unknown"`, 1), 200, 1, false},
+		{"unknown fields under failed status", strings.Replace(lostFillFixture, `"status":"unknown"`, `"status":"failed"`, 1), 200, 1, false},
 		{"wrong union", requestedCardFixture, 200, 1, false},
 		{"malformed response", `{"credential-sentinel":`, 200, 1, false},
 		{"empty response", `null`, 200, 1, false},
@@ -315,7 +319,7 @@ func TestVaultFillCLIOutcomesAndFailures(t *testing.T) {
 			assert.NotContains(t, out+stderr, "credential-sentinel")
 			assert.NotContains(t, out+stderr, "#secret-selector")
 			switch tt.name {
-			case "completed", "failed", "unknown":
+			case "completed", "failed", "unknown", "lost result":
 				assert.JSONEq(t, tt.response, out)
 				assert.Empty(t, stderr)
 			default:

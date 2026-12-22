@@ -225,6 +225,7 @@ func orgEntitlementRows(entitlements *kernel.OrgEntitlements) pterm.TableData {
 		{"Feature", "Health check minimum (seconds)", fmt.Sprintf("%d", features.ManagedAuth.HealthCheckIntervalMinSeconds)},
 		{"Feature", "Health check default (seconds)", fmt.Sprintf("%d", features.ManagedAuth.HealthCheckIntervalDefaultSeconds)},
 		{"Feature", "Health check maximum (seconds)", fmt.Sprintf("%d", features.ManagedAuth.HealthCheckIntervalMaxSeconds)},
+		{"Feature", "Create managed auth connections", fmt.Sprintf("%t", features.ManagedAuthCreate.Enabled)},
 		{"Feature", "Credentials", fmt.Sprintf("%t", features.Credentials.Enabled)},
 		{"Feature", "Credential providers", fmt.Sprintf("%t", features.CredentialProviders.Enabled)},
 		{"Feature", "Vaults", fmt.Sprintf("%t", features.Vaults.Enabled)},
@@ -302,9 +303,10 @@ var orgLimitsSetCmd = &cobra.Command{
 var orgEntitlementsCmd = &cobra.Command{
 	Use:   "entitlements",
 	Short: "Get effective organization entitlements",
-	Long:  "Show the authenticated organization's effective feature access and limits after applying its plan, trial, status, and organization-specific overrides. Unlimited values are shown as unlimited.",
-	Args:  cobra.NoArgs,
-	RunE:  runOrgEntitlements,
+	Long: "Show the authenticated organization's effective feature access and limits after applying its plan, trial, status, and organization-specific overrides. Unlimited values are shown as unlimited.\n\n" +
+		"The Create managed auth connections entitlement reports whether the organization can use 'kernel auth connections create'.",
+	Args: cobra.NoArgs,
+	RunE: runOrgEntitlements,
 }
 
 func getOrgHandler(cmd *cobra.Command) OrgCmd {

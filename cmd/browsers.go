@@ -242,7 +242,7 @@ func parseVideoMemoryFlag(videoMemory string) (kernel.BrowserVideoMemory, error)
 	return "", fmt.Errorf("invalid --video-memory value: %s (must be one of %s)", videoMemory, strings.Join(availableVideoMemorySizes(), ", "))
 }
 
-// parseFingerprintOS validates the closed-beta browser fingerprint override.
+// parseFingerprintOS validates the browser fingerprint override.
 // Omission preserves the browser's default fingerprint.
 func parseFingerprintOS(os string) (kernel.BrowserFingerprintOs, error) {
 	if os == "" {
@@ -3497,6 +3497,10 @@ omit, the browser uses the managed proxy's configured location when available,
 or the browser region's default. --start-url navigation is best-effort and is
 attempted after location settings are applied.
 
+--fingerprint-os is in beta. It accepts linux or macos and requires
+--challenge-handling, --headless=false, --gpu=false, and default memory.
+Omit it to keep the default fingerprint.
+
 On Linux, omitting --viewport uses the browser image's default (1920x1080 at
 25 Hz, or 60 Hz for GPU browsers). When you supply dimensions without @RATE,
 GPU browsers use 60 Hz and other Linux browsers derive it from the size.
@@ -3549,10 +3553,11 @@ var browsersLiveViewCreateCmd = &cobra.Command{
 	Long: `Create a live view URL for a headful browser with read-only or control access.
 
 The URL works only in the live viewer; it cannot connect to CDP, WebDriver, or
-other browser endpoints. A read-only URL cannot send input. Without
---ttl-seconds, the URL remains valid until the browser is deleted. For a browser
-acquired from a pool, it also stops working when the browser is released. The
-URL is not stored and cannot be revoked early, so treat it as a credential.`,
+other browser endpoints. A read-only URL cannot send input or connect to older
+macOS browser images. Without --ttl-seconds, the URL remains valid until the
+browser is deleted. For a browser acquired from a pool, it also stops working
+when the browser is released. The URL is not stored and cannot be revoked early,
+so treat it as a credential.`,
 	Args: cobra.ExactArgs(1),
 	RunE: runBrowsersLiveViewCreate,
 }
@@ -3723,7 +3728,7 @@ func init() {
 	addJSONOutputFlag(browsersViewCmd)
 
 	// live-view flags
-	browsersLiveViewCreateCmd.Flags().String("scope", "read", "Access level: 'read' shows the browser without accepting input; 'control' also lets the viewer drive it")
+	browsersLiveViewCreateCmd.Flags().String("scope", "read", "Access level: 'read' is view-only and does not work on older macOS browser images; 'control' also allows input")
 	browsersLiveViewCreateCmd.Flags().Int64("ttl-seconds", 0, "Seconds until the URL expires (1-31536000); omit to keep it valid until the browser is deleted or a pooled browser is released")
 	addJSONOutputFlag(browsersLiveViewCreateCmd)
 	browsersLiveViewCmd.AddCommand(browsersLiveViewCreateCmd)
@@ -4073,7 +4078,7 @@ unrestricted code execution inside the browser VM and is not sandboxed.`,
 	browsersCreateCmd.Flags().Bool("gpu", false, "Launch browser with hardware-accelerated GPU rendering")
 	browsersCreateCmd.Flags().String("memory", "", "Memory for a non-GPU browser session. Headless: '1GiB' (default), '2GiB' or '4GiB'. Headful: '8GiB' (default) or '16GiB'")
 	browsersCreateCmd.Flags().String("video-memory", "", "Video memory (VRAM) for a GPU browser session (requires --gpu): '3GiB' (default, 4 vCPU/6GiB memory) or '6GiB' (8 vCPU/12GiB memory)")
-	browsersCreateCmd.Flags().String("fingerprint-os", "", "Closed beta browser fingerprint OS override: linux or macos. Contact Kernel to enable; requires --challenge-handling, --headless=false, --gpu=false, and default memory")
+	browsersCreateCmd.Flags().String("fingerprint-os", "", "Beta: Operating system reported to websites (linux or macos)")
 	browsersCreateCmd.Flags().String("platform-os", "", "Browser host OS: linux (default) or macos (active Start-Up or Enterprise plan, including Start-Up trials; headful, us-east only, subject to capacity). See command help for configuration restrictions")
 	browsersCreateCmd.Flags().Int64("bandwidth-download-mbps", 0, "Download limit (internet to browser) in Mbps (1-300; default 300)")
 	browsersCreateCmd.Flags().Int64("bandwidth-upload-mbps", 0, "Upload limit (browser to internet) in Mbps (1-300; default 300)")
@@ -4144,7 +4149,7 @@ body from the API. This mode accepts one value per request header and a
 	browsersCmd.AddCommand(curlCmd)
 
 	telemetryRoot := &cobra.Command{Use: "telemetry", Short: "Browser telemetry operations"}
-	telemetryStream := &cobra.Command{Use: "stream <id>", Short: "Stream live telemetry events", Long: "Stream live telemetry events.\n\n" + pageCrashTelemetryHelp, Args: cobra.ExactArgs(1), RunE: runBrowsersTelemetryStream}
+	telemetryStream := &cobra.Command{Use: "stream <id>", Short: "Stream live telemetry events", Long: "Stream live telemetry events.\n\n" + pageCrashTelemetryHelp + "\n\n" + proxyErrorTelemetryHelp, Args: cobra.ExactArgs(1), RunE: runBrowsersTelemetryStream}
 	telemetryStream.Flags().StringSlice("categories", []string{}, "Filter by event category (console,network,page,interaction,control,platform,connection,system,screenshot,captcha,monitor)")
 	telemetryStream.Flags().StringSlice("types", []string{}, "Deliver only these event types, filtered server-side (e.g. captcha_solve_started,captcha_challenge_result)")
 	telemetryStream.Flags().Int64("seq", -1, "Resume after sequence number N (Last-Event-ID); replays events with seq > N. Default -1 streams from now")
@@ -4153,7 +4158,7 @@ body from the API. This mode accepts one value per request header and a
 	telemetryStream.MarkFlagsMutuallyExclusive("seq", "replay")
 	telemetryRoot.AddCommand(telemetryStream)
 
-	telemetryEvents := &cobra.Command{Use: "events <id>", Short: "Read historical telemetry events (paged)", Long: "Read historical telemetry events.\n\n" + pageCrashTelemetryHelp, Args: cobra.ExactArgs(1), RunE: runBrowsersTelemetryEvents}
+	telemetryEvents := &cobra.Command{Use: "events <id>", Short: "Read historical telemetry events (paged)", Long: "Read historical telemetry events.\n\n" + pageCrashTelemetryHelp + "\n\n" + proxyErrorTelemetryHelp, Args: cobra.ExactArgs(1), RunE: runBrowsersTelemetryEvents}
 	telemetryEvents.Flags().Int64("limit", 0, "Maximum number of events per page (1-100, default 20)")
 	telemetryEvents.Flags().Int64("offset", 0, "Pagination cursor: pass the X-Next-Offset from a previous response")
 	telemetryEvents.Flags().String("order", "", "Read direction: asc (default) reads oldest first, desc reads newest first (cannot be combined with --since)")
