@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@onkernel/sdk':
-        specifier: ^0.35.0
-        version: 0.35.0
+        specifier: ^0.166.0
+        version: 0.166.0
       '@tzafon/lightcone':
         specifier: ^0.7.0
         version: 0.7.1
@@ -24,8 +24,13 @@ importers:
 
 packages:
 
-  '@onkernel/sdk@0.35.0':
-    resolution: {integrity: sha512-EnTEyTm85WwOOXZziDTySNHl46ZO+DSJjVDJDJNarwkD+kv623TzXDLpgH7vwy4LfQjQ4DzOQe0hHKgCYrAv5A==}
+  '@onkernel/sdk@0.166.0':
+    resolution: {integrity: sha512-rEh5Ks7K9nvfNxC1s1xr5AM05IxgY1Uq53aJVs0Dozj5rMWjNKho+hTzDCgDagJhsS9I+IW0aOMvOZIVukWKeQ==}
+    peerDependencies:
+      '@aws-sdk/client-sts': '>=3.935.0'
+    peerDependenciesMeta:
+      '@aws-sdk/client-sts':
+        optional: true
 
   '@types/node@22.19.15':
     resolution: {integrity: sha512-F0R/h2+dsy5wJAUe3tAU6oqa2qbWY5TpNfL/RGmo1y38hiyO1w3x2jPtt76wmuaJI4DQnOBu21cNXQ2STIUUWg==}
@@ -43,7 +48,7 @@ packages:
 
 snapshots:
 
-  '@onkernel/sdk@0.35.0': {}
+  '@onkernel/sdk@0.166.0': {}
 
   '@types/node@22.19.15':
     dependencies:

@@ -4,6 +4,6 @@ version = "0.1.0"
 description = "Kernel reference app for Tzafon Northstar Computer Use"
 requires-python = ">=3.9"
 dependencies = [
-    "kernel>=0.35.0",
+    "kernel>=0.146.0",
     "tzafon>=2.31.0",
 ]

@@ -10,7 +10,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Optional
 
-from kernel import Kernel
+from kernel import APIStatusError, Kernel
+from kernel.types import BrowserCreateResponse
 
 
 @dataclass
@@ -53,15 +54,18 @@ class KernelBrowserSession:
     async def __aenter__(self) -> "KernelBrowserSession":
         self._kernel = Kernel()
 
-        browser = self._kernel.browsers.create(
-            invocation_id=self.invocation_id,
-            stealth=self.stealth,
-            timeout_seconds=self.timeout_seconds,
-            viewport={
-                "width": self.viewport_width,
-                "height": self.viewport_height,
-            },
-        )
+        if self.record_replay:
+            try:
+                browser = self._create_browser(start_replay=True)
+            except APIStatusError as e:
+                # Only a failure to start the recording falls back; other create errors propagate.
+                if "replay" not in e.message.lower():
+                    raise
+                print(f"Warning: Failed to start replay recording: {e}")
+                print("Continuing without replay recording.")
+                browser = self._create_browser(start_replay=False)
+        else:
+            browser = self._create_browser(start_replay=False)
 
         self.session_id = browser.session_id
         self.live_view_url = browser.browser_live_view_url
@@ -70,23 +74,23 @@ class KernelBrowserSession:
         print(f"Kernel browser created: {self.session_id}")
         print(f"Live view URL: {self.live_view_url}")
 
-        if self.record_replay:
-            try:
-                await self._start_replay()
-            except Exception as e:
-                print(f"Warning: Failed to start replay recording: {e}")
-                print("Continuing without replay recording.")
+        if browser.replay:
+            self.replay_id = browser.replay.replay_id
+            print(f"Replay recording started: {self.replay_id}")
 
         return self
 
-    async def _start_replay(self) -> None:
-        if not self._kernel or not self.session_id:
-            return
-
-        print("Starting replay recording...")
-        replay = self._kernel.browsers.replays.start(self.session_id)
-        self.replay_id = replay.replay_id
-        print(f"Replay recording started: {self.replay_id}")
+    def _create_browser(self, start_replay: bool) -> BrowserCreateResponse:
+        return self.kernel.browsers.create(
+            invocation_id=self.invocation_id,
+            stealth=self.stealth,
+            timeout_seconds=self.timeout_seconds,
+            viewport={
+                "width": self.viewport_width,
+                "height": self.viewport_height,
+            },
+            start_replay=start_replay,
+        )
 
     async def _stop_and_get_replay_url(self) -> None:
         if not self._kernel or not self.session_id or not self.replay_id:
@@ -95,7 +99,7 @@ class KernelBrowserSession:
         print("Stopping replay recording...")
         self._kernel.browsers.replays.stop(
             replay_id=self.replay_id,
-            id=self.session_id,
+            id_or_name=self.session_id,
         )
         print("Replay recording stopped. Processing video...")
 

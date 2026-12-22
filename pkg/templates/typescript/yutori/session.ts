@@ -5,7 +5,8 @@
  * with optional video replay recording.
  */
 
-import type { Kernel } from '@onkernel/sdk';
+import { APIError, type Kernel } from '@onkernel/sdk';
+import type { BrowserCreateResponse } from '@onkernel/sdk/resources/browsers';
 
 export interface SessionOptions {
   /** Invocation ID to link browser session to the action invocation */
@@ -122,16 +123,20 @@ export class KernelBrowserSession {
   }
 
   async start(): Promise<SessionInfo> {
-    const browser = await this.kernel.browsers.create({
-      invocation_id: this.options.invocationId,
-      stealth: this.options.stealth,
-      timeout_seconds: this.options.timeoutSeconds,
-      viewport: {
-        width: this.options.viewportWidth,
-        height: this.options.viewportHeight,
-      },
-      kiosk_mode: this.options.kioskMode,
-    });
+    let browser: BrowserCreateResponse;
+    if (this.options.recordReplay) {
+      try {
+        browser = await this.createBrowser(true);
+      } catch (error) {
+        // Only a failure to start the recording falls back; other create errors propagate.
+        if (!(error instanceof APIError) || error.status === undefined || !/replay/i.test(error.message)) throw error;
+        console.warn(`Warning: Failed to start replay recording: ${error}`);
+        console.warn('Continuing without replay recording.');
+        browser = await this.createBrowser(false);
+      }
+    } else {
+      browser = await this.createBrowser(false);
+    }
 
     this._sessionId = browser.session_id ?? null;
     this._liveViewUrl = browser.browser_live_view_url ?? null;
@@ -140,28 +145,26 @@ export class KernelBrowserSession {
     console.log(`Kernel browser created: ${this._sessionId}`);
     console.log(`Live view URL: ${this._liveViewUrl}`);
 
-    // Start replay recording if enabled
-    if (this.options.recordReplay) {
-      try {
-        await this.startReplay();
-      } catch (error) {
-        console.warn(`Warning: Failed to start replay recording: ${error}`);
-        console.warn('Continuing without replay recording.');
-      }
+    if (browser.replay) {
+      this._replayId = browser.replay.replay_id;
+      console.log(`Replay recording started: ${this._replayId}`);
     }
 
     return this.info;
   }
 
-  private async startReplay(): Promise<void> {
-    if (!this._sessionId) {
-      return;
-    }
-
-    console.log('Starting replay recording...');
-    const replay = await this.kernel.browsers.replays.start(this._sessionId);
-    this._replayId = replay.replay_id;
-    console.log(`Replay recording started: ${this._replayId}`);
+  private createBrowser(startReplay: boolean): Promise<BrowserCreateResponse> {
+    return this.kernel.browsers.create({
+      invocation_id: this.options.invocationId,
+      stealth: this.options.stealth,
+      timeout_seconds: this.options.timeoutSeconds,
+      viewport: {
+        width: this.options.viewportWidth,
+        height: this.options.viewportHeight,
+      },
+      kiosk_mode: this.options.kioskMode,
+      start_replay: startReplay,
+    });
   }
 
   private async stopReplay(): Promise<void> {
@@ -171,7 +174,7 @@ export class KernelBrowserSession {
 
     console.log('Stopping replay recording...');
     await this.kernel.browsers.replays.stop(this._replayId, {
-      id: this._sessionId,
+      id_or_name: this._sessionId,
     });
     console.log('Replay recording stopped. Processing video...');
 
