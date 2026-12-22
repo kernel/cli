@@ -10,6 +10,7 @@ import (
 
 	"github.com/kernel/cli/pkg/auth"
 	"github.com/kernel/cli/pkg/util"
+	"github.com/kernel/kernel-go-sdk/lib/credentials"
 	"github.com/pterm/pterm"
 	"github.com/spf13/cobra"
 )
@@ -40,6 +41,7 @@ func runLogin(cmd *cobra.Command, args []string) error {
 		if tokens, err := auth.LoadTokens(); err == nil && !tokens.IsExpired() {
 			pterm.Info.Println("Already authenticated with Kernel")
 			pterm.Info.Println("Use --force to re-authenticate")
+			warnIfEnvCredentialOverridesLogin()
 			return nil
 		}
 	}
@@ -113,6 +115,21 @@ func completeLogin(
 	}
 
 	pterm.Success.Println("Successfully authenticated with Kernel!")
-	pterm.Info.Println("You can now use other Kernel CLI commands without setting KERNEL_API_KEY")
+	if !warnIfEnvCredentialOverridesLogin() {
+		pterm.Info.Println("You can now use other Kernel CLI commands without setting KERNEL_API_KEY")
+	}
 	return nil
+}
+
+func warnIfEnvCredentialOverridesLogin() bool {
+	switch auth.ActiveCredential() {
+	case auth.CredentialAPIKey:
+		pterm.Warning.Println("KERNEL_API_KEY is set in your environment and takes precedence over this login. Run 'unset KERNEL_API_KEY' to use your saved login.")
+		return true
+	case auth.CredentialFederation:
+		pterm.Warning.Printf("%s is set in your environment and takes precedence over this login. Run 'unset %s' to use your saved login.\n", credentials.EnvFederationRuleID, credentials.EnvFederationRuleID)
+		return true
+	default:
+		return false
+	}
 }
