@@ -125,6 +125,8 @@ func TestCompleteLoginOutput(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("KERNEL_API_KEY", "")
+			t.Setenv("KERNEL_FEDERATION_RULE_ID", "")
 			output := capturePtermOutput(t)
 			ctx, cancel := context.WithCancel(context.Background())
 			if tt.cancel {
@@ -168,6 +170,54 @@ func TestCompleteLoginOutput(t *testing.T) {
 			for _, absent := range tt.absentOutput {
 				assert.NotContains(t, rendered, absent)
 			}
+		})
+	}
+}
+
+func TestCompleteLoginWarnsWhenEnvCredentialOverridesSavedLogin(t *testing.T) {
+	tests := []struct {
+		name       string
+		envKey     string
+		envVal     string
+		wantOutput string
+	}{
+		{
+			name:       "api key overrides saved login",
+			envKey:     "KERNEL_API_KEY",
+			envVal:     "sk_test_override",
+			wantOutput: "KERNEL_API_KEY is set in your environment and takes precedence over this login. Run 'unset KERNEL_API_KEY' to use your saved login.",
+		},
+		{
+			name:       "federation overrides saved login",
+			envKey:     "KERNEL_FEDERATION_RULE_ID",
+			envVal:     "fed_rule_123",
+			wantOutput: "KERNEL_FEDERATION_RULE_ID is set in your environment and takes precedence over this login. Run 'unset KERNEL_FEDERATION_RULE_ID' to use your saved login.",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("KERNEL_API_KEY", "")
+			t.Setenv("KERNEL_FEDERATION_RULE_ID", "")
+			t.Setenv(tt.envKey, tt.envVal)
+			output := capturePtermOutput(t)
+
+			spinner := &testSpinner{}
+			err := completeLogin(
+				context.Background(),
+				spinner,
+				func(context.Context) (*auth.TokenStorage, error) {
+					return &auth.TokenStorage{}, nil
+				},
+				func(*auth.TokenStorage) error { return nil },
+			)
+			require.NoError(t, err)
+
+			rendered := ansiEscapes.ReplaceAllString(output.String(), "")
+			assert.Contains(t, rendered, "Successfully authenticated with Kernel!")
+			assert.Contains(t, rendered, "WARNING")
+			assert.Contains(t, rendered, tt.wantOutput)
+			assert.NotContains(t, rendered, "without setting KERNEL_API_KEY")
 		})
 	}
 }
