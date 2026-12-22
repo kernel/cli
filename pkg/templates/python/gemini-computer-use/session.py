@@ -10,7 +10,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Optional
 
-from kernel import APIError, Kernel
+from kernel import APIStatusError, Kernel
 from kernel.types import BrowserCreateResponse
 from tools import DEFAULT_SCREEN_SIZE
 
@@ -40,7 +40,10 @@ class KernelBrowserSession:
         if self.record_replay:
             try:
                 browser = self._create_browser(start_replay=True)
-            except APIError as e:
+            except APIStatusError as e:
+                # Only a failure to start the recording falls back; other create errors propagate.
+                if "replay" not in e.message.lower():
+                    raise
                 print(f"Warning: Failed to start replay recording: {e}")
                 print("Continuing without replay recording.")
                 browser = self._create_browser(start_replay=False)

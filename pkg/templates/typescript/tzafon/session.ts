@@ -113,7 +113,8 @@ export class KernelBrowserSession {
       try {
         browser = await this.createBrowser(true);
       } catch (error) {
-        if (!(error instanceof APIError)) throw error;
+        // Only a failure to start the recording falls back; other create errors propagate.
+        if (!(error instanceof APIError) || error.status === undefined || !/replay/i.test(error.message)) throw error;
         console.warn(`Warning: Failed to start replay recording: ${error}`);
         console.warn('Continuing without replay recording.');
         browser = await this.createBrowser(false);
