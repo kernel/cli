@@ -4,7 +4,7 @@
   "type": "module",
   "private": true,
   "dependencies": {
-    "@onkernel/sdk": "^0.35.0",
+    "@onkernel/sdk": "^0.166.0",
     "@tzafon/lightcone": "^0.7.0"
   },
   "devDependencies": {
