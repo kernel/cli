@@ -170,8 +170,9 @@ card numbers (pans), security codes (cvv/cvc), or expiration dates. use wallet a
 card item types for credit cards and payment checkout instead; where enabled, use a
 payment_request item for one Link or KERNEL purchase.
 
-first create a vault for the end user and attach it with browsers create --vault.
-use a protected json file or stdin, never secret values in shell arguments.
+first create a vault for the end user and link it with browsers create --vault or
+browser-pools acquire --vault. use a protected json file or stdin, never secret
+values in shell arguments.
 the spec contains fields as an ordered array of named definitions, and optional
 provider ("kernel", the default), description, and domain.
 inspect the website and list fields in its natural top-to-bottom order because the

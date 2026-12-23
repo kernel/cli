@@ -62,7 +62,8 @@ use payment_request items for one Link or KERNEL purchase.
 ` + vaultCredentialPathsHelp + `
 
 KERNEL-hosted credential flow (fill never submits website forms; WebMCP tools may):
-1. create a vault per end user and create a browser with --vault <id-or-name>.
+1. create a vault per end user. link it with 'kernel browsers create --vault <id-or-name>'
+   or 'kernel browser-pools acquire <pool> --vault <id-or-name>'.
 2. navigate to a sensitive form and define its fields in natural top-to-bottom order with credentials create --spec-file; that array order controls the user-facing collection form.
 3. present the returned collection url to the user. poll items get --wait 60 for ready.
 4. once ready, for ordinary web forms use items invoke <vault> <key> fill --spec-file with
@@ -96,7 +97,7 @@ vault names, item keys, and project ownership are immutable.
    OAuth approval stay with their provider.
 2. inspect wallets payment-methods for providers that advertise it before creating a purchase.
    for Link, select a payment method id explicitly. VGS wallets have no payment methods.
-3. attach the vault with browsers create --vault <id-or-name>; attachment is required for
+3. attach the vault with --vault when creating or acquiring a browser; attachment is required for
    authorizing a KERNEL card/payment_request or VGS card, authorizing a Link card/payment_request
    or Shop Pay card at a checkout, and for every fill, including VGS. reach the final
    checkout page before checkout-bound Link or Shop Pay authorization.

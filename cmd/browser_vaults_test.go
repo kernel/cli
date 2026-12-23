@@ -36,7 +36,6 @@ func TestBuildBrowserVaults(t *testing.T) {
 	assert.NotContains(t, string(body), "vaults")
 	assert.NotNil(t, browsersCreateCmd.Flags().Lookup("vault"))
 	assert.Nil(t, browsersUpdateCmd.Flags().Lookup("vault"))
-	assert.False(t, poolLeaseAllowedFlags()["vault"])
 }
 
 func browserVaultTestCommand(client kernel.Client) *cobra.Command {
@@ -45,6 +44,8 @@ func browserVaultTestCommand(client kernel.Client) *cobra.Command {
 	cmd.Flags().StringArray("vault", nil, "")
 	cmd.Flags().String("pool-id", "", "")
 	cmd.Flags().String("pool-name", "", "")
+	cmd.Flags().String("timezone", "", "")
+	cmd.Flags().String("locale", "", "")
 	cmd.Flags().Bool("yes", false, "")
 	addJSONOutputFlag(cmd)
 	cmd.SetContext(context.WithValue(context.Background(), util.KernelClientKey, client))
@@ -55,14 +56,59 @@ func TestBrowserVaultPoolAndReferenceValidation(t *testing.T) {
 	t.Setenv("KERNEL_PROJECT", "")
 	client := vaultTestClient(t, func(w http.ResponseWriter, r *http.Request) { t.Error("invalid attachment reached API") })
 	for _, flags := range [][]string{
-		{"--vault", "checkout", "--pool-id", "pool-1", "--yes"},
-		{"--vault", "checkout", "--pool-name", "pool", "--yes"},
+		{"--vault", "checkout", "--vault", "checkout", "--pool-id", "pool-1"},
+		{"--vault", "..", "--pool-name", "pool"},
 		{"--vault="},
 	} {
 		cmd := browserVaultTestCommand(client)
 		require.NoError(t, cmd.ParseFlags(flags))
-		err := runBrowsersCreate(cmd, nil)
-		require.Error(t, err)
+		require.Error(t, runBrowsersCreate(cmd, nil))
+	}
+	cmd := browserVaultTestCommand(client)
+	require.NoError(t, cmd.ParseFlags([]string{"--vault="}))
+	require.ErrorContains(t, runBrowserPoolsAcquire(cmd, []string{"pool-1"}), "--vault requires a vault ID or name")
+}
+
+func TestBrowserPoolAcquireLocationAndVaultFlags(t *testing.T) {
+	for _, name := range []string{"timezone", "locale", "vault"} {
+		require.NotNil(t, browserPoolsAcquireCmd.Flags().Lookup(name))
+		assert.True(t, poolLeaseAllowedFlags()[name])
+	}
+	const vaultID = "abcdefghijklmnopqrstuvwx"
+	const response = `{"session_id":"browser-1","location":{"timezone":"Europe/Berlin","locale":"de-DE","timezone_source":"override","locale_source":"override"},"vaults":[{"id":"` + vaultID + `"},{"id":"vault-2","name":"checkout"}]}`
+	for _, pooledCreate := range []bool{false, true} {
+		for _, output := range []string{"", "json"} {
+			client := vaultTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, http.MethodPost, r.Method)
+				assert.Equal(t, "/browser_pools/pool-1/acquire", r.URL.Path)
+				payload, err := io.ReadAll(r.Body)
+				assert.NoError(t, err)
+				assert.JSONEq(t, `{"location":{"timezone":"Europe/Berlin","locale":"de-DE"},"vaults":[{"id":"`+vaultID+`"},{"name":"checkout"}]}`, string(payload))
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, response)
+			})
+			cmd := browserVaultTestCommand(client)
+			flags := []string{"--timezone", "Europe/Berlin", "--locale", "de-DE", "--vault", vaultID, "--vault", "checkout", "--output", output}
+			if pooledCreate {
+				flags = append(flags, "--pool-id", "pool-1")
+			}
+			require.NoError(t, cmd.ParseFlags(flags))
+			buf := capturePtermOutput(t)
+			out := captureStdout(t, func() {
+				if pooledCreate {
+					require.NoError(t, runBrowsersCreate(cmd, nil))
+				} else {
+					require.NoError(t, runBrowserPoolsAcquire(cmd, []string{"pool-1"}))
+				}
+			})
+			if output == "json" {
+				assert.JSONEq(t, response, out)
+			} else {
+				assert.Contains(t, buf.String(), "Europe/Berlin (override)")
+				assert.Contains(t, buf.String(), "de-DE (override)")
+				assert.Contains(t, buf.String(), vaultID+", checkout")
+			}
+		}
 	}
 }
 

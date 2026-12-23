@@ -68,6 +68,9 @@ const proxyErrorTelemetryHelp = `Use --types=proxy_error --output=json to see pr
 origin_stream_reset, when the browser captures network telemetry. Unrecognized
 codes appear as unknown, with the original value in raw_code.`
 
+const captchaTelemetryHelp = `Newer browsers report captcha outcomes with captcha_solve_result. Older
+browsers may still emit the deprecated captcha_challenge_result event.`
+
 // parseTelemetryCategories parses a comma-separated list of category overrides.
 // A bare name enables the category. Omitted categories keep their defaults or
 // existing values, depending on the endpoint.

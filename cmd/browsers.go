@@ -1185,6 +1185,10 @@ func printBrowserPoolAcquireResult(resp *kernel.BrowserPoolAcquireResponse) {
 	if resp.Fingerprint.Os != "" {
 		tableData = append(tableData, []string{"Fingerprint OS", string(resp.Fingerprint.Os)})
 	}
+	tableData = append(tableData, browserLocationRows(resp.Location)...)
+	if vaults := formatVaultReferences(resp.Vaults); vaults != "" {
+		tableData = append(tableData, []string{"Vaults", vaults})
+	}
 	PrintTableNoPad(tableData, true)
 }
 
@@ -3465,7 +3469,9 @@ var browsersListCmd = &cobra.Command{
 	Long: `List browser sessions. By default, only active sessions are listed.
 
 When another page is available, table output shows a Next command. Run it to
-continue with the same filters. Use --page-token instead of the deprecated --offset.
+continue with the same filters. Use --page-token instead of the deprecated
+--offset, which is ignored when --page-token is set. Searches using --query or
+--tag that include deleted sessions may cap --offset at 1000.
 
 With --status=deleted or --status=all, --query and --tag only match sessions
 created in the last 24 hours, including active sessions with --status=all.
@@ -3493,9 +3499,14 @@ reports unsupported_configuration and lists the offending options if you set
 --bandwidth-download-mbps, --bandwidth-upload-mbps,
 --standby-idle-timeout-seconds, or a --region other than us-east.
 --locale and --timezone overrides do not change placement. For each override you
-omit, the browser uses the managed proxy's configured location when available,
-or the browser region's default. --start-url navigation is best-effort and is
-attempted after location settings are applied.
+omit on a new browser, the browser uses the managed proxy's configured location
+when available, or the browser region's default. --start-url navigation on a new
+browser is best-effort and is attempted after location settings are applied.
+
+With --pool-id or --pool-name, --locale and --timezone override the acquired
+browser's location; omitted values stay unchanged, and reuse preserves location.
+--vault links project vaults for the lease. The links cannot change, and the
+browser is replaced on release. See 'kernel browser-pools acquire --help'.
 
 --fingerprint-os is in beta. It accepts linux or macos and requires
 --challenge-handling, --headless=false, --gpu=false, and default memory.
@@ -3713,7 +3724,7 @@ func init() {
 	browsersListCmd.Flags().Bool("include-deleted", false, "DEPRECATED: Use --status instead. Include soft-deleted browser sessions in the results")
 	browsersListCmd.Flags().String("status", "", "Filter by status: 'active' (default), 'deleted', or 'all'")
 	browsersListCmd.Flags().Int("limit", 0, "Maximum number of results to return (default 20, max 100)")
-	browsersListCmd.Flags().Int("offset", 0, "Deprecated: use --page-token instead. Number of sessions to skip (default 0); ignored when --page-token is set")
+	browsersListCmd.Flags().Int("offset", 0, "Deprecated: use --page-token instead. Sessions to skip (default 0); ignored with --page-token. Query or tag searches including deleted sessions may cap this at 1000")
 	browsersListCmd.Flags().String("page-token", "", "Continue listing with the token from the previous page's Next command")
 	browsersListCmd.Flags().String("query", "", "Search by browser name, session ID, profile name or ID, proxy ID, or pool name. With --status=deleted or --status=all, searches only browsers created in the last 24 hours, including active browsers; use --status=active to search all active browsers")
 	browsersListCmd.Flags().String("region", "", "Filter by geographic region: 'us-east', 'us-west', 'eu-west', or 'ap-southeast' (omit to list sessions in all regions)")
@@ -4098,12 +4109,12 @@ unrestricted code execution inside the browser VM and is not sandboxed.`,
 	browsersCreateCmd.Flags().StringArray("proxy-route", nil, "Route HOST[,HOST...]=PROXY through a proxy (repeatable, max 10 routes and 50 hosts per route). PROXY is an ID by default; use id:ID or name:NAME explicitly. Exact hosts beat wildcards (longer suffixes win); *.example.com excludes example.com. Unmatched hosts use --proxy-* or default egress. Routes also apply to start_url and other setup traffic. Create-only")
 	browsersCreateCmd.Flags().String("start-url", "", "Initial page to open after applying location settings (best-effort)")
 	browsersCreateCmd.Flags().Bool("start-replay", false, "Start replay recording when the browser is created or acquired; with --pool-id or --pool-name, overrides the pool's configured default")
-	browsersCreateCmd.Flags().String("timezone", "", "Session timezone override (IANA, e.g. Europe/Berlin); omit to use the managed proxy's timezone if available, otherwise the browser region's default")
-	browsersCreateCmd.Flags().String("locale", "", "Session locale override (supported canonical BCP 47, e.g. de-DE); omit to use the managed proxy's locale if available, otherwise the browser region's default")
+	browsersCreateCmd.Flags().String("timezone", "", "Session timezone override (IANA, e.g. Europe/Berlin); omit on acquire to keep the browser's current timezone")
+	browsersCreateCmd.Flags().String("locale", "", "Session locale override (supported canonical BCP 47, e.g. de-DE); omit on acquire to keep the browser's current locale")
 	browsersCreateCmd.Flags().StringSlice("extension", []string{}, "Extension IDs or names to load (repeatable; may be passed multiple times or comma-separated)")
 	browsersCreateCmd.Flags().String("viewport", "", browserViewportFlagHelp)
 	browsersCreateCmd.Flags().Bool("viewport-interactive", false, "Interactively choose a viewport preset for the browser's host OS")
-	browsersCreateCmd.Flags().StringArray("vault", nil, "Vault ID or name to attach for credential/card fill at creation (repeatable, max 20; incompatible with pools; see vaults --help)")
+	browsersCreateCmd.Flags().StringArray("vault", nil, "Project vault ID or name to attach on creation or acquire (repeatable, max 20; a pooled browser with vaults is replaced on release)")
 	browsersCreateCmd.Flags().String("pool-id", "", "Browser pool ID to acquire from (mutually exclusive with --pool-name)")
 	browsersCreateCmd.Flags().String("pool-name", "", "Browser pool name to acquire from (mutually exclusive with --pool-id)")
 	browsersCreateCmd.Flags().String("telemetry", "", "Configure telemetry (opt-in): --telemetry=all (default set), --telemetry=off (disable), or a comma-separated category list that overrides the default set. "+telemetryCategoryFlagHelp+" "+networkTelemetryVaultHelp)
@@ -4149,23 +4160,23 @@ body from the API. This mode accepts one value per request header and a
 	browsersCmd.AddCommand(curlCmd)
 
 	telemetryRoot := &cobra.Command{Use: "telemetry", Short: "Browser telemetry operations"}
-	telemetryStream := &cobra.Command{Use: "stream <id>", Short: "Stream live telemetry events", Long: "Stream live telemetry events.\n\n" + pageCrashTelemetryHelp + "\n\n" + proxyErrorTelemetryHelp, Args: cobra.ExactArgs(1), RunE: runBrowsersTelemetryStream}
+	telemetryStream := &cobra.Command{Use: "stream <id>", Short: "Stream live telemetry events", Long: "Stream live telemetry events.\n\n" + pageCrashTelemetryHelp + "\n\n" + proxyErrorTelemetryHelp + "\n\n" + captchaTelemetryHelp, Args: cobra.ExactArgs(1), RunE: runBrowsersTelemetryStream}
 	telemetryStream.Flags().StringSlice("categories", []string{}, "Filter by event category (console,network,page,interaction,control,platform,connection,system,screenshot,captcha,monitor)")
-	telemetryStream.Flags().StringSlice("types", []string{}, "Deliver only these event types, filtered server-side (e.g. captcha_solve_started,captcha_challenge_result)")
+	telemetryStream.Flags().StringSlice("types", []string{}, "Deliver only these event types, filtered server-side (e.g. captcha_solve_started,captcha_solve_result)")
 	telemetryStream.Flags().Int64("seq", -1, "Resume after sequence number N (Last-Event-ID); replays events with seq > N. Default -1 streams from now")
 	telemetryStream.Flags().StringP("output", "o", "", "Output format: json for newline-delimited JSON envelopes")
 	telemetryStream.Flags().String("replay", "", "Replay buffered events on connect: --replay=all starts from the oldest retained event")
 	telemetryStream.MarkFlagsMutuallyExclusive("seq", "replay")
 	telemetryRoot.AddCommand(telemetryStream)
 
-	telemetryEvents := &cobra.Command{Use: "events <id>", Short: "Read historical telemetry events (paged)", Long: "Read historical telemetry events.\n\n" + pageCrashTelemetryHelp + "\n\n" + proxyErrorTelemetryHelp, Args: cobra.ExactArgs(1), RunE: runBrowsersTelemetryEvents}
+	telemetryEvents := &cobra.Command{Use: "events <id>", Short: "Read historical telemetry events (paged)", Long: "Read historical telemetry events.\n\n" + pageCrashTelemetryHelp + "\n\n" + proxyErrorTelemetryHelp + "\n\n" + captchaTelemetryHelp, Args: cobra.ExactArgs(1), RunE: runBrowsersTelemetryEvents}
 	telemetryEvents.Flags().Int64("limit", 0, "Maximum number of events per page (1-100, default 20)")
 	telemetryEvents.Flags().Int64("offset", 0, "Pagination cursor: pass the X-Next-Offset from a previous response")
 	telemetryEvents.Flags().String("order", "", "Read direction: asc (default) reads oldest first, desc reads newest first (cannot be combined with --since)")
 	telemetryEvents.Flags().String("since", "", "Window start: RFC-3339 timestamp or a duration like 5m (default 5m). Ignored when --offset is set")
 	telemetryEvents.Flags().String("until", "", "Window end (exclusive): RFC-3339 timestamp or a duration like 5m")
 	telemetryEvents.Flags().StringSlice("categories", []string{}, "Filter by event category (console,network,page,interaction,control,platform,connection,system,screenshot,captcha,monitor)")
-	telemetryEvents.Flags().StringSlice("types", []string{}, "Filter by event type (e.g. page_crashed,captcha_challenge_result); combines with --categories, an event must match both")
+	telemetryEvents.Flags().StringSlice("types", []string{}, "Filter by event type (e.g. page_crashed,captcha_solve_result); combines with --categories, an event must match both")
 	telemetryEvents.Flags().Bool("all", false, "Walk every page in the window instead of just the first (ignores --offset)")
 	addJSONOutputFlag(telemetryEvents)
 	telemetryRoot.AddCommand(telemetryEvents)
@@ -4221,11 +4232,15 @@ func poolLeaseAllowedFlags() map[string]bool {
 		"profile-id":            true,
 		"profile-name":          true,
 		"save-changes":          true,
+		"timezone":              true,
+		"locale":                true,
+		"vault":                 true,
 		"output":                true,
 		"yes":                   true,
 		// Global persistent flags that don't configure browsers
 		"no-color":  true,
 		"log-level": true,
+		"project":   true,
 	}
 }
 
@@ -4277,13 +4292,8 @@ func runBrowsersCreate(cmd *cobra.Command, args []string) error {
 	output, _ := cmd.Flags().GetString("output")
 	skipConfirm, _ := cmd.Flags().GetBool("yes")
 
-	if cmd.Flags().Changed("vault") {
-		if len(vaults) == 0 {
-			return fmt.Errorf("--vault requires a vault ID or name")
-		}
-		if poolID != "" || poolName != "" {
-			return fmt.Errorf("--vault cannot be used with --pool-id or --pool-name; create a new browser to attach vaults")
-		}
+	if cmd.Flags().Changed("vault") && len(vaults) == 0 {
+		return fmt.Errorf("--vault requires a vault ID or name")
 	}
 
 	if (poolID != "" || poolName != "") && cmd.Flags().Changed("proxy-route") {
@@ -4308,9 +4318,8 @@ func runBrowsersCreate(cmd *cobra.Command, args []string) error {
 	}
 
 	if poolID != "" || poolName != "" {
-		// When using a pool, configuration comes from the pool itself, but
-		// name, start URL, tags, telemetry, and profile apply per-lease to the acquired
-		// session — they mirror the fields BrowserPoolAcquireParams accepts.
+		// Accept the per-lease overrides supported by BrowserPoolAcquireParams;
+		// the pool determines the rest of the browser configuration.
 		allowedFlags := poolLeaseAllowedFlags()
 
 		// Check if any browser configuration flags were set (which would conflict).
@@ -4351,25 +4360,33 @@ func runBrowsersCreate(cmd *cobra.Command, args []string) error {
 			pool = poolName
 		}
 
-		if output != "json" {
-			pterm.Info.Printf("Acquiring browser from pool %s...\n", pool)
-		}
-		poolSvc := client.BrowserPools
-
 		var acquireTimeout int64
 		if cmd.Flags().Changed("timeout") && timeout > 0 {
 			acquireTimeout = int64(timeout)
 		}
-		acquireProfile, err := buildAcquireProfileParam(profileID, profileName, saveChanges)
-		if err != nil {
-			return err
-		}
-		acquireParams, err := buildAcquireParams(name, tags, acquireTimeout, telemetry, telemetryCdpExclude, startURL, BoolFlag{Set: cmd.Flags().Changed("start-replay"), Value: startReplay}, acquireProfile)
+		acquireParams, err := buildAcquireParams(BrowserPoolsAcquireInput{
+			TimeoutSeconds:      acquireTimeout,
+			Name:                name,
+			Tags:                tags,
+			Telemetry:           telemetry,
+			TelemetryCdpExclude: telemetryCdpExclude,
+			StartURL:            startURL,
+			StartReplay:         BoolFlag{Set: cmd.Flags().Changed("start-replay"), Value: startReplay},
+			ProfileID:           profileID,
+			ProfileName:         profileName,
+			ProfileSaveChanges:  saveChanges,
+			Timezone:            timezone,
+			Locale:              locale,
+			Vaults:              vaults,
+		})
 		if err != nil {
 			return err
 		}
 
-		resp, err := (&poolSvc).Acquire(cmd.Context(), pool, acquireParams)
+		if output != "json" {
+			pterm.Info.Printf("Acquiring browser from pool %s...\n", pool)
+		}
+		resp, err := client.BrowserPools.Acquire(cmd.Context(), pool, acquireParams)
 		if err != nil {
 			return util.CleanedUpSdkError{Err: err}
 		}
