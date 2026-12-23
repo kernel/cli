@@ -1074,7 +1074,11 @@ func TestDeviceFlowReportsRefusedAuthorizationRequests(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			requests := 0
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/.well-known/oauth-authorization-server" {
+					http.NotFound(w, r)
+					return
+				}
 				requests++
 				w.WriteHeader(tt.status)
 				_, _ = w.Write([]byte(tt.body))

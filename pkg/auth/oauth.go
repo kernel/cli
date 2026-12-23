@@ -152,25 +152,13 @@ func RefreshTokens(ctx context.Context, tokens *TokenStorage) (*TokenStorage, er
 		values.Set("org_id", tokens.OrgID)
 	}
 
-	// Make the token request manually to ensure client_id is included
-	req, err := http.NewRequestWithContext(ctx, "POST", tokenURL(tokenAuthBaseURL(tokens)), strings.NewReader(values.Encode()))
+	status, body, err := postRefresh(ctx, tokens, values)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create refresh request: %w", err)
+		return nil, err
 	}
-
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-	client := &http.Client{Timeout: tokenExchangeTimeout}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("failed to send refresh request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		err := fmt.Errorf("refresh request failed with status %d: %s", resp.StatusCode, string(body))
-		if oauthErr := parseOAuthError(body); resp.StatusCode == http.StatusBadRequest && oauthErr != nil && oauthErr.Code == "invalid_grant" {
+	if status != http.StatusOK {
+		err := fmt.Errorf("refresh request failed with status %d", status)
+		if oauthErr := parseOAuthError(body); status == http.StatusBadRequest && oauthErr != nil && oauthErr.Code == "invalid_grant" {
 			return nil, fmt.Errorf("%w: %w", errRefreshTokenRejected, err)
 		}
 		return nil, err
@@ -178,8 +166,12 @@ func RefreshTokens(ctx context.Context, tokens *TokenStorage) (*TokenStorage, er
 
 	// Parse the response
 	var tokenResponse map[string]interface{}
-	if err := json.NewDecoder(resp.Body).Decode(&tokenResponse); err != nil {
+	if err := json.Unmarshal(body, &tokenResponse); err != nil {
 		return nil, fmt.Errorf("failed to decode refresh response: %w", err)
+	}
+	tokenType, _ := tokenResponse["token_type"].(string)
+	if err := checkDPoPTokenType(tokenType, tokens.IsDPoP()); err != nil {
+		return nil, err
 	}
 
 	// Create oauth2.Token from response for compatibility
@@ -232,7 +224,47 @@ func RefreshTokens(ctx context.Context, tokens *TokenStorage) (*TokenStorage, er
 		ScopeRecorded: scopeRecorded,
 		AuthBaseURL:   tokenAuthBaseURL(tokens),
 		OAuthClientID: tokenOAuthClientID(tokens),
+		TokenType:     tokens.TokenType,
+		DPoPKey:       tokens.DPoPKey,
 	}, nil
+}
+
+// postRefresh sends a refresh request once. A Bearer login's request has no
+// proof, so a saved Bearer login is never turned into a DPoP one. A DPoP
+// login's request is signed with its key and follows no redirect.
+func postRefresh(ctx context.Context, tokens *TokenStorage, values url.Values) (int, []byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, tokenExchangeTimeout)
+	defer cancel()
+	endpoint := tokenURL(tokenAuthBaseURL(tokens))
+	if tokens.IsDPoP() {
+		key, err := loadDPoPKey(tokens.DPoPKey)
+		if err != nil {
+			return 0, nil, err
+		}
+		issuer, err := validateAuthBaseURL(tokenAuthBaseURL(tokens), AllowLoopbackHTTPFromEnv())
+		if err != nil {
+			return 0, nil, err
+		}
+		status, body, err := postDPoPForm(ctx, newDeviceHTTPClient(issuer), key, endpoint, values)
+		if err != nil {
+			return 0, nil, fmt.Errorf("failed to send refresh request: %w", err)
+		}
+		return status, body, nil
+	}
+
+	// Make the token request manually to ensure client_id is included
+	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, strings.NewReader(values.Encode()))
+	if err != nil {
+		return 0, nil, fmt.Errorf("failed to create refresh request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, nil, fmt.Errorf("failed to send refresh request: %w", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	return resp.StatusCode, body, err
 }
 
 // projectsFromResponse reads the projects a token response limits the grant

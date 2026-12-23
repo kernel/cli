@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"crypto/ecdsa"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -30,11 +31,24 @@ type TokenStorage struct {
 	// ScopeRecorded is set by CLI versions that record Projects. Credentials
 	// saved without it may be limited to projects the CLI does not know about.
 	ScopeRecorded bool `json:"scope_recorded,omitempty"`
+	// TokenType is TokenTypeDPoP for a login bound to a proof key, and empty
+	// for a Bearer login.
+	TokenType string `json:"token_type,omitempty"`
+	// DPoPKey is the thumbprint of the proof key of a DPoP login. The key is
+	// stored on its own, never with the tokens.
+	DPoPKey string `json:"dpop_key,omitempty"`
 	// SavedAt tells which of the keyring and the credentials file is current
 	// when both hold credentials.
 	SavedAt time.Time `json:"saved_at,omitzero"`
 	// Source is where LoadTokens found the credentials; it is not stored.
 	Source string `json:"-"`
+	// dpopKey is a new login's proof key, which SaveTokens stores.
+	dpopKey *ecdsa.PrivateKey
+}
+
+// IsDPoP reports whether the login's tokens are bound to a proof key.
+func (t *TokenStorage) IsDPoP() bool {
+	return t.TokenType == TokenTypeDPoP
 }
 
 // IsExpired checks if the access token is expired (with 5 minute buffer)
@@ -105,8 +119,44 @@ func withCredentialsLock(fn func() error) error {
 // SaveTokens stores authentication tokens in the OS keychain, or in the
 // credentials file when the keychain refuses them (for example when they are
 // too large). Whichever store is written becomes the one LoadTokens reads.
+// A new DPoP login's key is stored first; the login it replaces keeps its
+// tokens and key unless the new one is saved.
 func SaveTokens(tokens *TokenStorage) error {
-	return withCredentialsLock(func() error { return saveTokens(tokens) })
+	return withCredentialsLock(func() error {
+		previous := savedDPoPKeys()
+		if tokens.dpopKey != nil {
+			if err := saveDPoPKey(tokens.dpopKey); err != nil {
+				return err
+			}
+		}
+		if err := saveTokens(tokens); err != nil {
+			if tokens.dpopKey != nil {
+				deleteDPoPKey(tokens.DPoPKey)
+			}
+			return err
+		}
+		for _, thumbprint := range previous {
+			if thumbprint != tokens.DPoPKey {
+				deleteDPoPKey(thumbprint)
+			}
+		}
+		return nil
+	})
+}
+
+// savedDPoPKeys returns the keys the logins in the keychain and the
+// credentials file are bound to. The caller holds the credentials lock.
+func savedDPoPKeys() []string {
+	var keys []string
+	if data, ok := loginStore.readKeychain(); ok {
+		if tokens, err := decodeTokens(data, SourceKeychain); err == nil && tokens.DPoPKey != "" {
+			keys = append(keys, tokens.DPoPKey)
+		}
+	}
+	if tokens, err := loadTokensFromFile(); err == nil && tokens.DPoPKey != "" {
+		keys = append(keys, tokens.DPoPKey)
+	}
+	return keys
 }
 
 func saveTokens(tokens *TokenStorage) error {
@@ -187,6 +237,10 @@ func preferFile(file, keychain *TokenStorage) bool {
 // DeleteTokens removes stored authentication tokens
 func DeleteTokens() error {
 	return withCredentialsLock(func() error {
+		for _, thumbprint := range savedDPoPKeys() {
+			deleteDPoPKey(thumbprint)
+		}
+
 		// Try to delete from keychain
 		err := loginStore.deleteFromKeychain()
 
