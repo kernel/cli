@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -76,7 +77,10 @@ type DeviceAuthClient struct {
 	clientID    string
 	noBrowser   bool
 
-	client      *http.Client
+	client *http.Client
+	// dpopKey is this login's proof key when the issuer advertises ES256
+	// DPoP, and nil for a Bearer login.
+	dpopKey     *ecdsa.PrivateKey
 	pollTimeout time.Duration
 	browserWait time.Duration
 	now         func() time.Time
@@ -150,7 +154,16 @@ func (c *DeviceAuthClient) AuthBaseURL() string {
 
 // Start requests a new device and user code from the authorization server and
 // pins the returned verification URLs to the validated issuer origin.
-func (c *DeviceAuthClient) Start(ctx context.Context) (*DeviceAuthSession, error) {
+func (c DeviceAuthClient) Start(ctx context.Context) (*DeviceAuthSession, error) {
+	dpop, err := c.fetchDPoPSupport(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if dpop {
+		if c.dpopKey, err = newDPoPKey(); err != nil {
+			return nil, err
+		}
+	}
 	authorization, err := c.requestDeviceAuthorization(ctx)
 	if err != nil {
 		return nil, err
@@ -176,7 +189,7 @@ func (c *DeviceAuthClient) Start(ctx context.Context) (*DeviceAuthSession, error
 		VerificationURI:         authorization.VerificationURI,
 		VerificationURIComplete: authorization.VerificationURIComplete,
 		ExpiresIn:               authorization.ExpiresIn,
-		client:                  c,
+		client:                  &c,
 		deviceCode:              authorization.DeviceCode,
 		interval:                interval,
 		deadline:                deadline,
@@ -444,7 +457,16 @@ func (c *DeviceAuthClient) requestToken(ctx context.Context, deviceCode string, 
 		"device_code": {deviceCode},
 		"client_id":   {c.clientID},
 	}
-	status, body, err := c.postForm(ctx, tokenURL(c.authBaseURL), form, timeout)
+	var status int
+	var body []byte
+	var err error
+	if c.dpopKey != nil {
+		postCtx, cancel := context.WithTimeout(ctx, timeout)
+		status, body, err = postDPoPForm(postCtx, c.client, c.dpopKey, tokenURL(c.authBaseURL), form)
+		cancel()
+	} else {
+		status, body, err = c.postForm(ctx, tokenURL(c.authBaseURL), form, timeout)
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -462,6 +484,9 @@ func (c *DeviceAuthClient) requestToken(ctx context.Context, deviceCode string, 
 		}
 		if token.AccessToken == "" {
 			return nil, errors.New("authorization server returned a token response without an access token")
+		}
+		if err := checkDPoPTokenType(token.TokenType, c.dpopKey != nil); err != nil {
+			return nil, err
 		}
 		return &token, nil
 	case status >= http.StatusInternalServerError:
@@ -514,7 +539,7 @@ func (c *DeviceAuthClient) tokenStorage(token *TokenResponse) *TokenStorage {
 		expiresAt = c.now().Add(time.Duration(token.ExpiresIn) * time.Second)
 	}
 
-	return &TokenStorage{
+	tokens := &TokenStorage{
 		AccessToken:   token.AccessToken,
 		RefreshToken:  token.RefreshToken,
 		ExpiresAt:     expiresAt,
@@ -526,4 +551,10 @@ func (c *DeviceAuthClient) tokenStorage(token *TokenResponse) *TokenStorage {
 		AuthBaseURL:   c.authBaseURL,
 		OAuthClientID: c.clientID,
 	}
+	if c.dpopKey != nil {
+		tokens.TokenType = TokenTypeDPoP
+		tokens.DPoPKey = dpopThumbprint(c.dpopKey)
+		tokens.dpopKey = c.dpopKey
+	}
+	return tokens
 }

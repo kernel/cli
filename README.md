@@ -87,6 +87,8 @@ kernel login
 
 This prints a one-time code and a URL, and opens the URL in your browser when it can. Sign in there, confirm the code matches the one in your terminal, and approve the login. On a remote or headless machine, or with `--no-browser`, open the URL on any device instead. Choose organization-wide access or restrict the login to one project. Your credentials are securely stored, automatically refreshed, and retain the selected scope until you log in again.
 
+When the issuer advertises ES256 DPoP, a new login binds the tokens to a signing key on this machine. Existing Bearer logins stay Bearer until you run `kernel login --force`. The CLI saves the signing key separately in the OS keychain, falling back to an owner-only file in `~/.config/kernel` if the keychain is unavailable. Protect the entire directory. If you lose the key, sign in again. `kernel logout` removes the saved login and its key.
+
 ### API Key
 
 You can also authenticate using an API key:

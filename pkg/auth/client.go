@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/kernel/cli/pkg/util"
 	kernel "github.com/kernel/kernel-go-sdk"
 	"github.com/kernel/kernel-go-sdk/lib/credentials"
 	"github.com/kernel/kernel-go-sdk/option"
@@ -80,6 +81,20 @@ func GetAuthenticatedClient(opts ...option.RequestOption) (*kernel.Client, error
 				return nil, fmt.Errorf("expired credentials, please re-authenticate: %w", refreshErr)
 			}
 			tokens = refreshed
+		}
+
+		if tokens.IsDPoP() {
+			pterm.Debug.Println("Using a DPoP-bound login")
+			key, err := loadDPoPKey(tokens.DPoPKey)
+			if err != nil {
+				return nil, err
+			}
+			api, err := newDPoPAPIClient(util.GetBaseURL(), tokens.AccessToken, key, nil)
+			if err != nil {
+				return nil, err
+			}
+			client := kernel.NewClient(append(opts, option.WithHTTPClient(api))...)
+			return &client, nil
 		}
 
 		// Use JWT token for authentication via Authorization header

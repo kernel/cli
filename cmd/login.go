@@ -38,7 +38,7 @@ func runLogin(cmd *cobra.Command, args []string) error {
 
 	// Check if already logged in (unless force flag is used)
 	if !force {
-		if tokens, err := auth.LoadTokens(); err == nil && !tokens.IsExpired() {
+		if tokens, err := auth.LoadTokens(); err == nil && !tokens.IsExpired() && tokens.KeyAvailable() {
 			pterm.Info.Println("Already authenticated with Kernel")
 			pterm.Info.Println("Use --force to re-authenticate")
 			warnIfEnvCredentialOverridesLogin()
