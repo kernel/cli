@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 
 	kernel "github.com/kernel/kernel-go-sdk"
@@ -176,17 +177,27 @@ func parseVaultFillResult(raw json.RawMessage, count int) (*vaultFillResult, err
 	if json.Unmarshal(safe, &result) != nil || result.Type != "fill" || len(result.Fields) != count {
 		return nil, invalid
 	}
+	// If the whole result is lost, all bindings are unknown rather than
+	// not_attempted after the first unknown. Still validate indexes and codes.
+	allUnknown := result.Status == "unknown" && !slices.ContainsFunc(result.Fields, func(field vaultFillFieldResult) bool {
+		return field.Status != "unknown"
+	})
 	status := "completed"
+	if allUnknown {
+		status = "unknown"
+	}
 	stopped := false
 	for i, field := range result.Fields {
 		if field.Index == nil || *field.Index != i {
 			return nil, invalid
 		}
-		if stopped {
+		switch {
+		case allUnknown:
+		case stopped:
 			if field.Status != "not_attempted" {
 				return nil, invalid
 			}
-		} else {
+		default:
 			switch field.Status {
 			case "filled":
 			case "failed", "unknown":

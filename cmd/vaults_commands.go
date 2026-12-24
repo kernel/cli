@@ -62,7 +62,8 @@ use payment_request items for one Link or KERNEL purchase.
 ` + vaultCredentialPathsHelp + `
 
 KERNEL-hosted credential flow (fill never submits website forms; WebMCP tools may):
-1. create a vault per end user and create a browser with --vault <id-or-name>.
+1. create a vault per end user. link it with 'kernel browsers create --vault <id-or-name>'
+   or 'kernel browser-pools acquire <pool> --vault <id-or-name>'.
 2. navigate to a sensitive form and define its fields in natural top-to-bottom order with credentials create --spec-file; that array order controls the user-facing collection form.
 3. present the returned collection url to the user. poll items get --wait 60 for ready.
 4. once ready, for ordinary web forms use items invoke <vault> <key> fill --spec-file with
@@ -96,7 +97,7 @@ vault names, item keys, and project ownership are immutable.
    OAuth approval stay with their provider.
 2. inspect wallets payment-methods for providers that advertise it before creating a purchase.
    for Link, select a payment method id explicitly. VGS wallets have no payment methods.
-3. attach the vault with browsers create --vault <id-or-name>; attachment is required for
+3. attach the vault with --vault when creating or acquiring a browser; attachment is required for
    authorizing a KERNEL card/payment_request or VGS card, authorizing a Link card/payment_request
    or Shop Pay card at a checkout, and for every fill, including VGS. reach the final
    checkout page before checkout-bound Link or Shop Pay authorization.
@@ -179,17 +180,26 @@ use this only if your own credential collection web app encrypts values in the
 browser and your backend forwards them without decrypting them. if you already
 have the plaintext, use value in --spec-file instead.
 
-for browser-encrypted credentials, request --alg RSA-OAEP-256. use the returned
-kid, alg, and enc (A256GCM) in the protected header of each compact JWE, without compression.
-pass the ciphertext unchanged as encrypted_value in --spec-file when running
+choose --alg RSA-OAEP-256 for compact JWE. put the returned kid, alg, and enc
+(A256GCM) in each protected header; do not use compression.
+
+choose --alg HPKE-ML-KEM-768 for the hpke-v1 envelope instead of JWE. the AKP key's
+pub field is the 1184-byte ML-KEM-768 public key in unpadded base64url. use HPKE
+base mode with ML-KEM-768, HKDF-SHA256, and AES-256-GCM, a fresh sender per field,
+empty associated data, and UTF-8 info "kernel.vault.credential.hpke-v1.<kid>".
+the envelope is hpke-v1.<kid>.<payload>, where payload is the 1088-byte
+encapsulation followed by the ciphertext (including its tag), encoded together
+as unpadded base64url. use --output=json to get the full public key.
+
+pass the encrypted value unchanged as encrypted_value in --spec-file when running
 kernel vaults credentials create or kernel vaults credentials update.
 cache the public key by vault and algorithm for the lifetime of the vault.`,
-		Example: "  kernel vaults get-encryption-key user-vault --alg RSA-OAEP-256 -o json",
+		Example: "  kernel vaults get-encryption-key user-vault --alg RSA-OAEP-256 -o json\n  kernel vaults get-encryption-key user-vault --alg HPKE-ML-KEM-768 -o json",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			alg, _ := cmd.Flags().GetString("alg")
 			return getVaultsHandler(cmd).GetEncryptionKey(cmd.Context(), args[0], alg, vaultOutput(cmd))
 		}}
-	encryptionKey.Flags().String("alg", "", "key management algorithm: ECDH-ES or RSA-OAEP-256")
+	encryptionKey.Flags().String("alg", "", "public-key algorithm: ECDH-ES, RSA-OAEP-256 (compact JWE), or HPKE-ML-KEM-768 (hpke-v1)")
 	addJSONOutputFlag(encryptionKey)
 	cmd.AddCommand(create, list, get, encryptionKey, newVaultDeleteCommand(false))
 
@@ -279,6 +289,9 @@ completed means fields were filled, not website acceptance, login, or payment su
 failed may leave partial writes; unknown quarantines the browser. fill never submits,
 so a retry is safe. retry only after checking the page, and never in an automatic loop.
 never fall back to aliases. requests are not automatically retried.
+an immediate retry after an indeterminate fill can wait up to 15 seconds for the
+previous attempt's browser lock to expire, and can still report a conflict for up to
+a minute while the browser's host finishes the previous fill.
 api validation errors (400/403/404/409) include http status, recognized error codes,
 and corrective guidance; no fields were written by that request. inspect and correct
 the cause before deciding on a new fill. transport loss remains an uncertain outcome.
@@ -341,7 +354,8 @@ attestation failure with proof no intent was dispatched. other recovery states m
 collect/authorize/prepare_checkout/link_balance_setup/1pw_recover/restart_verification may use --open.
 --open on card_enrollment or spend_approval is for a human cardholder on their own machine.
 agents must omit --open and share capability links privately, never open them for cardholders.
-fill returns value-free per-field outcomes;
+fill returns value-free outcomes in binding order. after the first failed or unknown
+field, later fields are not_attempted. if the whole result is lost, every field is unknown.
 completed exits 0, failed/unknown exit nonzero with valid json retained on stdout in -o json.
 
 ` + vaultPasskeyOperationHelp + `

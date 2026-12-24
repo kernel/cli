@@ -64,6 +64,13 @@ CDP session is attached. Chrome may also report data.status (for example,
 crashed, killed, or oom) and data.error_code. On Linux, the code is typically a
 POSIX signal number, or 0 when Chrome has no specific code.`
 
+const proxyErrorTelemetryHelp = `Use --types=proxy_error --output=json to see proxy-layer error codes, including
+origin_stream_reset, when the browser captures network telemetry. Unrecognized
+codes appear as unknown, with the original value in raw_code.`
+
+const captchaTelemetryHelp = `Newer browsers report captcha outcomes with captcha_solve_result. Older
+browsers may still emit the deprecated captcha_challenge_result event.`
+
 // parseTelemetryCategories parses a comma-separated list of category overrides.
 // A bare name enables the category. Omitted categories keep their defaults or
 // existing values, depending on the endpoint.

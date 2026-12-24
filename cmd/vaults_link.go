@@ -15,8 +15,8 @@ import (
 // linkCardFlowHelp follows the API's Link wallet and card operation descriptions.
 // Every command that documents Link checkout includes it, so the flow reads the same everywhere.
 const linkCardFlowHelp = `Link card checkout and payment_request checkout (each item's available_operations descriptions are authoritative):
-1. reach the final checkout page in a browser created with --vault. note the amount,
-   currency, merchant name and url, and a payment_method_id from wallets payment-methods.
+1. reach the final checkout page in a browser created or acquired with --vault. note the
+   amount, currency, merchant name and url, and a payment_method_id from wallets payment-methods.
 2. create the card with cards create --provider link, or where enabled create a
    payment_request with payment-requests create --provider link. this does not contact
    Link; the item is requested and advertises authorize. to change it before authorizing,
@@ -62,7 +62,7 @@ var linkAuthorizeBrowserCodes = map[string]bool{
 // linkCheckoutPageURL matches the API's page_url pattern for authorize.
 var linkCheckoutPageURL = regexp.MustCompile(`^https://[^/?#@*\s]+(?:[/?#][^\s]*)?$`)
 
-const linkAuthorizeServerErrorGuidance = "if the browser was not created with --vault for this vault, was deleted, or is a pool browser that is not leased, checkout inspection cannot run: create a browser with --vault, open the checkout in it, and authorize again with that browser's session id. otherwise re-get the item and follow its advertised operations"
+const linkAuthorizeServerErrorGuidance = "if the browser is not linked to this vault, was deleted, or is a pool browser that is not leased, checkout inspection cannot run: create or acquire a browser with --vault, open the checkout in it, and authorize again with that browser's session id. otherwise re-get the item and follow its advertised operations"
 
 // parseVaultAuthorizeCheckout returns the authorize request for --browser-id and --page-url,
 // or nil when neither flag is set. --browser-id alone names the browser that will pay with a

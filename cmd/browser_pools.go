@@ -725,6 +725,9 @@ type BrowserPoolsAcquireInput struct {
 	ProfileID           string
 	ProfileName         string
 	ProfileSaveChanges  bool
+	Timezone            string
+	Locale              string
+	Vaults              []string
 	Output              string
 }
 
@@ -751,30 +754,40 @@ func buildAcquireProfileParam(profileID, profileName string, saveChanges bool) (
 	return profile, nil
 }
 
-// buildAcquireParams builds the SDK params for acquiring a browser from a pool.
-// Shared by `browser-pools acquire` and the `browsers create --pool-id/--pool-name`
-// path so the per-lease name/tags/start-url/telemetry/profile forwarding cannot silently
-// diverge between them. The telemetry override merges onto the pool's config for
-// this lease.
-func buildAcquireParams(name string, tags map[string]string, timeoutSeconds int64, telemetry, telemetryCdpExclude, startURL string, startReplay BoolFlag, profile kernel.BrowserProfileParam) (kernel.BrowserPoolAcquireParams, error) {
-	params := kernel.BrowserPoolAcquireParams{Profile: profile}
-	if timeoutSeconds > 0 {
-		params.AcquireTimeoutSeconds = kernel.Int(timeoutSeconds)
+// buildAcquireParams is shared by `browser-pools acquire` and pooled `browsers create`.
+func buildAcquireParams(in BrowserPoolsAcquireInput) (kernel.BrowserPoolAcquireParams, error) {
+	profile, err := buildAcquireProfileParam(in.ProfileID, in.ProfileName, in.ProfileSaveChanges)
+	if err != nil {
+		return kernel.BrowserPoolAcquireParams{}, err
 	}
-	if name != "" {
-		params.Name = kernel.Opt(name)
+	vaults, err := buildBrowserVaults(in.Vaults)
+	if err != nil {
+		return kernel.BrowserPoolAcquireParams{}, err
 	}
-	if startURL != "" {
-		params.StartURL = kernel.Opt(startURL)
+	params := kernel.BrowserPoolAcquireParams{Profile: profile, Vaults: vaults}
+	if in.Timezone != "" {
+		params.Location.Timezone = kernel.Opt(in.Timezone)
 	}
-	if startReplay.Set {
-		params.StartReplay = kernel.Opt(startReplay.Value)
+	if in.Locale != "" {
+		params.Location.Locale = kernel.Opt(in.Locale)
 	}
-	if len(tags) > 0 {
-		params.Tags = kernel.Tags(tags)
+	if in.TimeoutSeconds > 0 {
+		params.AcquireTimeoutSeconds = kernel.Int(in.TimeoutSeconds)
 	}
-	if telemetry != "" || telemetryCdpExclude != "" {
-		t, err := buildPoolAcquireTelemetryParam(telemetry, telemetryCdpExclude)
+	if in.Name != "" {
+		params.Name = kernel.Opt(in.Name)
+	}
+	if in.StartURL != "" {
+		params.StartURL = kernel.Opt(in.StartURL)
+	}
+	if in.StartReplay.Set {
+		params.StartReplay = kernel.Opt(in.StartReplay.Value)
+	}
+	if len(in.Tags) > 0 {
+		params.Tags = in.Tags
+	}
+	if in.Telemetry != "" || in.TelemetryCdpExclude != "" {
+		t, err := buildPoolAcquireTelemetryParam(in.Telemetry, in.TelemetryCdpExclude)
 		if err != nil {
 			return kernel.BrowserPoolAcquireParams{}, err
 		}
@@ -788,11 +801,7 @@ func (c BrowserPoolsCmd) Acquire(ctx context.Context, in BrowserPoolsAcquireInpu
 		return err
 	}
 
-	profile, err := buildAcquireProfileParam(in.ProfileID, in.ProfileName, in.ProfileSaveChanges)
-	if err != nil {
-		return err
-	}
-	params, err := buildAcquireParams(in.Name, in.Tags, in.TimeoutSeconds, in.Telemetry, in.TelemetryCdpExclude, in.StartURL, in.StartReplay, profile)
+	params, err := buildAcquireParams(in)
 	if err != nil {
 		return err
 	}
@@ -842,6 +851,10 @@ func (c BrowserPoolsCmd) Acquire(ctx context.Context, in BrowserPoolsAcquireInpu
 	}
 	if len(resp.Tags) > 0 {
 		tableData = append(tableData, []string{"Tags", formatTags(resp.Tags)})
+	}
+	tableData = append(tableData, browserLocationRows(resp.Location)...)
+	if vaults := formatVaultReferences(resp.Vaults); vaults != "" {
+		tableData = append(tableData, []string{"Vaults", vaults})
 	}
 	PrintTableNoPad(tableData, true)
 	return nil
@@ -972,6 +985,16 @@ waiting. The acquired browser uses the pool's idle timeout and standby idle
 timeout. Use --standby-idle-timeout-seconds with 'kernel browsers update' to
 override the standby timeout on the acquired browser.
 
+Use --timezone or --locale to override the browser's location before it is
+returned. Each omitted flag keeps the browser's current value. The starting
+location comes from the pool proxy's configured geography when available, or
+from the browser region's default. A reused browser keeps its location for the
+next lease.
+
+Use --vault to link project-scoped vaults for the lease. Links cannot change
+during the lease. On release, a browser with vaults is destroyed and replaced,
+not reused.
+
 Loading a profile from your organization's own storage bucket fails with
 profile_storage_unavailable if the storage is paused, removed, or unreachable,
 or if the object lacks a profile archive header or is larger than 4 GiB.
@@ -984,8 +1007,14 @@ lease one.`,
 var browserPoolsReleaseCmd = &cobra.Command{
 	Use:   "release <id-or-name>",
 	Short: "Release a browser back to the pool",
-	Args:  cobra.ExactArgs(1),
-	RunE:  runBrowserPoolsRelease,
+	Long: `Release a browser back to the pool. Reused browsers keep the configuration
+they were created with. To rebuild with the current pool configuration, set
+--reuse=false or run 'kernel browser-pools flush' afterward.
+
+A browser loaded with an acquire-time profile or linked to vaults is always
+destroyed and replaced on release, even if --reuse is true.`,
+	Args: cobra.ExactArgs(1),
+	RunE: runBrowserPoolsRelease,
 }
 
 var browserPoolsFlushCmd = &cobra.Command{
@@ -1096,12 +1125,15 @@ func init() {
 	browserPoolsAcquireCmd.Flags().String("profile-id", "", "Profile ID to load into the acquired browser for this lease (mutually exclusive with --profile-name; the browser is destroyed and replaced on release)")
 	browserPoolsAcquireCmd.Flags().String("profile-name", "", "Profile name to load into the acquired browser for this lease (mutually exclusive with --profile-id; the browser is destroyed and replaced on release)")
 	browserPoolsAcquireCmd.Flags().Bool("save-changes", false, "If set, save changes back to the acquire-time profile when the session ends")
+	browserPoolsAcquireCmd.Flags().String("timezone", "", "Override the session timezone (IANA, e.g. Europe/Berlin); omit to keep the browser's current timezone")
+	browserPoolsAcquireCmd.Flags().String("locale", "", "Override the session locale (supported canonical BCP 47, e.g. de-DE); omit to keep the browser's current locale")
+	browserPoolsAcquireCmd.Flags().StringArray("vault", nil, "Project vault ID or name to link to the lease (repeatable, max 20; the browser is replaced on release)")
 	browserPoolsAcquireCmd.Flags().String("telemetry-cdp-exclude", "", "Leave the named CDP methods out of control telemetry's cdp_command events, comma-separated (e.g. Input.dispatchMouseEvent,Page.captureScreenshot); --telemetry-cdp-exclude=none clears the list. Excluded commands are still relayed to the browser, they just produce no event")
 	addJSONOutputFlag(browserPoolsAcquireCmd)
 
 	browserPoolsReleaseCmd.Flags().String("session-id", "", "Browser session ID to release")
 	_ = browserPoolsReleaseCmd.MarkFlagRequired("session-id")
-	browserPoolsReleaseCmd.Flags().Bool("reuse", true, "Reuse the browser instance")
+	browserPoolsReleaseCmd.Flags().Bool("reuse", true, "Reuse the browser unless it has an acquire-time profile or linked vaults; false always replaces it")
 
 	browserPoolsCmd.AddCommand(browserPoolsListCmd)
 	browserPoolsCmd.AddCommand(browserPoolsCreateCmd)
@@ -1315,6 +1347,12 @@ func runBrowserPoolsAcquire(cmd *cobra.Command, args []string) error {
 	profileID, _ := cmd.Flags().GetString("profile-id")
 	profileName, _ := cmd.Flags().GetString("profile-name")
 	saveChanges, _ := cmd.Flags().GetBool("save-changes")
+	timezone, _ := cmd.Flags().GetString("timezone")
+	locale, _ := cmd.Flags().GetString("locale")
+	vaults, _ := cmd.Flags().GetStringArray("vault")
+	if cmd.Flags().Changed("vault") && len(vaults) == 0 {
+		return fmt.Errorf("--vault requires a vault ID or name")
+	}
 	output, _ := cmd.Flags().GetString("output")
 	c := BrowserPoolsCmd{client: &client.BrowserPools}
 	return c.Acquire(cmd.Context(), BrowserPoolsAcquireInput{
@@ -1329,6 +1367,9 @@ func runBrowserPoolsAcquire(cmd *cobra.Command, args []string) error {
 		ProfileID:           profileID,
 		ProfileName:         profileName,
 		ProfileSaveChanges:  saveChanges,
+		Timezone:            timezone,
+		Locale:              locale,
+		Vaults:              vaults,
 		Output:              output,
 	})
 }

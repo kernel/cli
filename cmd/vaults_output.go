@@ -315,6 +315,8 @@ func printVaultEncryptionKey(k *kernel.VaultEncryptionKeyUnion, output string) e
 		rows = append(rows, []string{"jwk crv", k.Jwk.Crv}, []string{"jwk x", k.Jwk.X}, []string{"jwk y", k.Jwk.Y})
 	case "RSA":
 		rows = append(rows, []string{"jwk n", k.Jwk.N}, []string{"jwk e", k.Jwk.E})
+	case "AKP":
+		rows = append(rows, []string{"jwk alg", k.Jwk.Alg}, []string{"jwk pub", k.Jwk.Pub})
 	}
 	PrintTableNoPad(rows, true)
 	return nil

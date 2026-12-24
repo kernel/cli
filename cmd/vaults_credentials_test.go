@@ -65,6 +65,31 @@ func TestCredentialCreateAndUpdate(t *testing.T) {
 	}
 }
 
+func TestCredentialHPKEEnvelopePassThrough(t *testing.T) {
+	const encrypted = `"hpke-v1.key-id.ciphertext"`
+	for _, tc := range []struct{ verb, method, spec, request string }{
+		{"create", http.MethodPut, `{"fields":[{"name":"password","type":"password","encrypted_value":` + encrypted + `}]}`, `{"type":"credential","spec":{"provider":"kernel","fields":[{"name":"password","type":"password","encrypted_value":` + encrypted + `}]}}`},
+		{"update", http.MethodPatch, `{"fields":{"password":{"encrypted_value":` + encrypted + `}}}`, `{"type":"credential","version":2,"spec":{"fields":{"password":{"encrypted_value":` + encrypted + `}}}}`},
+	} {
+		t.Run(tc.verb, func(t *testing.T) {
+			client := vaultTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, tc.method, r.Method)
+				body, err := io.ReadAll(r.Body)
+				assert.NoError(t, err)
+				assert.JSONEq(t, tc.request, string(body))
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, credentialFixture)
+			})
+			args := []string{"vaults", "credentials", tc.verb, "user", "login", "--spec-file", credentialSpecFile(t, tc.spec), "-o", "json"}
+			if tc.verb == "update" {
+				args = append(args, "--version", "2")
+			}
+			_, _, err := executeVaultCommand(t, client, args...)
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestCredentialDomain(t *testing.T) {
 	t.Setenv("KERNEL_PROJECT", "")
 	for _, tt := range []struct {

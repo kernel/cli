@@ -411,12 +411,18 @@ func TestBrowserPoolsCreate_PrivateHostNormalization(t *testing.T) {
 	assert.Error(t, c.Create(context.Background(), BrowserPoolsCreateInput{Size: 1, PrivateHosts: tooMany}))
 }
 
-// TestBuildAcquireParams covers the shared name/tags/timeout/telemetry/start-url
-// forwarding used by both `browser-pools acquire` and the `browsers create
-// --pool-id` lease path.
 func TestBuildAcquireParams(t *testing.T) {
-	p, err := buildAcquireParams("lease", map[string]string{"env": "prod"}, 30, "console,network", "", "https://example.com", BoolFlag{Set: true, Value: true}, kernel.BrowserProfileParam{Name: kernel.Opt("my-profile")})
-	assert.NoError(t, err)
+	p, err := buildAcquireParams(BrowserPoolsAcquireInput{
+		Name:           "lease",
+		Tags:           map[string]string{"env": "prod"},
+		TimeoutSeconds: 30,
+		Telemetry:      "console,network",
+		StartURL:       "https://example.com",
+		StartReplay:    BoolFlag{Set: true, Value: true},
+		ProfileName:    "my-profile",
+		Locale:         "de-DE",
+	})
+	require.NoError(t, err)
 	assert.True(t, p.Name.Valid())
 	assert.Equal(t, "lease", p.Name.Value)
 	assert.Equal(t, "prod", p.Tags["env"])
@@ -431,8 +437,11 @@ func TestBuildAcquireParams(t *testing.T) {
 	assert.Equal(t, "my-profile", p.Profile.Name.Value)
 
 	// Unset inputs produce an empty params struct (nothing forwarded).
-	empty, err := buildAcquireParams("", nil, 0, "", "", "", BoolFlag{}, kernel.BrowserProfileParam{})
-	assert.NoError(t, err)
+	empty, err := buildAcquireParams(BrowserPoolsAcquireInput{})
+	require.NoError(t, err)
+	body, err := json.Marshal(empty)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{}`, string(body))
 	assert.False(t, empty.Name.Valid())
 	assert.Len(t, empty.Tags, 0)
 	assert.False(t, empty.AcquireTimeoutSeconds.Valid())
@@ -441,8 +450,13 @@ func TestBuildAcquireParams(t *testing.T) {
 	assert.False(t, empty.Profile.ID.Valid())
 	assert.False(t, empty.Profile.Name.Valid())
 
+	// An omitted location field is not sent when the other one is set.
+	body, err = json.Marshal(p.Location)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"locale":"de-DE"}`, string(body))
+
 	// An invalid category surfaces an error rather than a partial param.
-	_, err = buildAcquireParams("", nil, 0, "bogus", "", "", BoolFlag{}, kernel.BrowserProfileParam{})
+	_, err = buildAcquireParams(BrowserPoolsAcquireInput{Telemetry: "bogus"})
 	assert.Error(t, err)
 }
 
